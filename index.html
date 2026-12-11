@@ -172,7 +172,7 @@
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
 
-    const APP_BUILD_VERSION = 'v3.8 · 11/12/2026';
+    const APP_BUILD_VERSION = 'v3.9 · 11/12/2026';
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'ecoconsultora-sj-4eso-v2';
     const firebaseClientKey = ["AIza", "SyD9h6LF5c", "SEv4PubK7wmi", "bJwLoEVc5LDFs"].join("");
     const firebaseConfig = {
@@ -528,6 +528,28 @@
         'Compara los resultados reales obtenidos por el Protocolo de Montreal frente al Protocolo de Kioto o el Acuerdo de París según vuestro análisis.',
         '¿Cuál es el objetivo térmico principal del Acuerdo de París que habéis analizado y qué son las contribuciones nacionales (NDC)?'
       ]
+    };
+
+    const TASK_REQUIRED_KEYWORDS = {
+      '4a': ['climograma', 'precipitacion', 'temperatura', 'contaminacion', 'ica', 'nivel del mar', 'mareografo', 'aridez', 'pm10', 'pm2'],
+      '5a': ['renovable', 'solar', 'eolica', 'hidraulica', 'biomasa', 'geotermica', 'mareomotriz', 'fotovoltaica', 'aerogenerador'],
+      '5b': ['no renovable', 'carbon', 'petroleo', 'gas natural', 'nuclear', 'fision', 'uranio', 'fosil', 'termica'],
+      '6a': ['hidrogeno', 'vector', 'electrolisis', 'reformado', 'metano', 'verde', 'gris', 'azul'],
+      '1a': ['problema', 'invernadero', 'ozono', 'lluvia acida', 'eutrofizacion', 'contaminacion', 'marea negra', 'erosion'],
+      '1b': ['causa', 'cfc', 'dioxido', 'azufre', 'nitrogeno', 'metano', 'vertido', 'emision', 'actividad'],
+      '1c': ['solucion', 'filtro', 'depuradora', 'edar', 'catalizador', 'remediacion', 'normativa', 'prevencion'],
+      '2a': ['indicador', 'glaciar', 'acidificacion', 'nivel del mar', 'ola de calor', 'sequia', 'coral', 'anomalia'],
+      '2b': ['radiacion', 'infrarroja', 'balance radiativo', 'gei', 'metano', 'deforestacion', 'sumidero', 'antropogenico'],
+      '3a': ['sobreexplotacion', 'acuifero', 'desertizacion', 'residuo', 'plastico', 'biodiversidad', 'especie', 'suelo'],
+      '5c': ['renovable', 'ventaja', 'inconveniente', 'intermitencia', 'almacenamiento', 'territorio', 'territorial'],
+      '5d': ['no renovable', 'ventaja', 'inconveniente', 'densidad energetica', 'residuo radiactivo', 'agotamiento', 'fosil', 'nuclear'],
+      '7a': ['pila de combustible', 'anodo', 'catodo', 'membrana', 'proton', 'electron', 'electroquimica', 'agua'],
+      '7b': ['pila de combustible', 'aplicacion', 'autobus', 'camion', 'tren', 'barco', 'estacionaria', 'transporte'],
+      '7c': ['pila de combustible', 'rendimiento', 'repostaje', 'autonomia', 'bateria', 'combustion', 'hidrogeno'],
+      '3b': ['economia circular', '3r', '5r', 'reciclaje', 'reutilizar', 'reducir', 'suelo', 'restauracion', 'municipal', 'habito', 'residuo'],
+      '8a': ['huella ecologica', 'biocapacidad', 'limite', 'desarrollo sostenible', 'pilar', 'regeneracion', 'recurso'],
+      '8b': ['descarbonizacion', 'transicion energetica', 'renovable', 'desarrollo sostenible', 'empleo verde', 'mix'],
+      '9a': ['tratado', 'protocolo', 'montreal', 'kioto', 'paris', 'cop', 'cumbre', 'acuerdo', 'emisiones']
     };
 
     function getTaskRubric(taskId) {
@@ -1954,6 +1976,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         invest: task.invest,
         earned,
         bonus,
+        offTopic: Boolean(evalResult.offTopic),
         plagiarismRisk: maxPlagiarism,
         plagiarismSource: copiedFromTeam,
         visualFeedback: evalResult.visualFeedback || 'Diseño revisado por visión artificial.',
@@ -1987,6 +2010,12 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
             </span>
             <div class="font-mono-num text-4xl font-extrabold text-slate-900">${score.toFixed(1)} <span class="text-base text-slate-400">/ 10</span></div>
           </div>
+
+          ${subObj.offTopic ? `
+            <div class="mb-4 p-3.5 rounded-xl bg-rose-100 border-2 border-rose-400 text-xs text-rose-950">
+              <strong>🚫 Trabajo Fuera de Tema (Tope máximo 2,5 / 10):</strong> El contenido del PDF presentado no corresponde al encargo licitado (<strong>${task.id} · ${task.title}</strong>). Debéis entregar una presentación específica sobre este tema.
+            </div>
+          ` : ''}
 
           ${maxPlagiarism >= 65 ? `
             <div class="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900">
@@ -4075,11 +4104,21 @@ Instrucciones: Responde directamente y de forma específica a la duda concreta d
 
     async function callGeminiStructuredEval(task, rubric, pdfState, defensePayload) {
       const rubricText = rubric.map(r => `- ${r.name} (${r.weight}%): ${r.desc}`).join('\n');
-      const prompt = `Eres el Tribunal Científico de Cultura Científica de 4º ESO. Evalúa esta presentación exportada de Canva y la defensa oral de dos alumnos.
-Encargo: ${task.id} (Estándar ${task.std}) - ${task.title}
-Extensión recomendada: ${task.slidesRec} (Entregadas: ${pdfState.numPages} diapositivas).
-Rúbrica oficial específica de este trabajo:
+      const prompt = `Eres el Tribunal Científico de Cultura Científica de 4º ESO. Evalúa con rigor esta presentación exportada de Canva y la defensa oral de dos alumnos.
+
+ENCARGO SOLICITADO (OBLIGATORIO):
+- Código y Estándar: ${task.id} (Estándar ${task.std})
+- Título exacto: ${task.title}
+- Objetivo específico: ${task.brief}
+- Extensión recomendada: ${task.slidesRec} (Entregadas: ${pdfState.numPages} diapositivas).
+
+RÚBRICA OFICIAL ESPECÍFICA DE ESTE TRABAJO:
 ${rubricText}
+
+REGLA DE PERTINENCIA TEMÁTICA ESTRICTA (CRÍTICA):
+1. Antes de valorar diseño o redacción, verifica si el PDF entregado trata DIRECTAMENTE sobre el encargo "${task.id}: ${task.title}".
+2. Si el alumno ha subido un trabajo correspondiente a OTRO tema del temario (por ejemplo, explicar las fuentes de energía renovables cuando se pide economía circular/3R/suelos, o viceversa) o un tema ajeno, marca "offTopic": true, puntúa con 0.0 a 2.5 los criterios no abordados y fija la nota global "score" entre 0.5 y 2.5 máximo. Nunca apruebes un trabajo por ser bonito si no responde al encargo pedido.
+3. Si trata parcialmente el tema pero omite la mayoría de los apartados de la rúbrica, suspende proporcionalmente (entre 2.5 y 4.5).
 
 Defensa Relámpago Dual (2 alumnos × 30s):
 - Defensor 1 (${defensePayload.def1}): Pregunta: "${defensePayload.q1}" | Respuesta: "${defensePayload.ans1 || '(Sin respuesta)'}"
@@ -4095,8 +4134,9 @@ ${pdfState.extractedText.slice(0, 6500)}
 
 Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los criterios de la rúbrica en criterionScores):
 {
+  "offTopic": false,
   "score": 7.8,
-  "feedback": "Valoración global rigurosa en 2 frases.",
+  "feedback": "Valoración global rigurosa en 2 frases indicando claramente si responde al encargo.",
   "visualFeedback": "Comentario sobre diseño, síntesis y limpieza visual de las diapositivas en 1 frase.",
   "strengths": ["Acierto 1", "Acierto 2"],
   "weaknesses": ["Punto de mejora 1"],
@@ -4145,27 +4185,70 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
       try {
         const data = await fetchGeminiWithModelFallback({
           contents: [{ role: 'user', parts }],
-          generationConfig: { responseMimeType: "application/json" }
+          generationConfig: { responseMimeType: "application/json", temperature: 0.25 }
         });
         const parsed = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
+        const isOffTopic = Boolean(parsed.offTopic);
+        let finalScore = typeof parsed.score === 'number' ? parsed.score : 6.0;
+        if (isOffTopic && finalScore > 2.5) {
+          finalScore = 2.0;
+        }
+        const critScores = Array.isArray(parsed.criterionScores) && parsed.criterionScores.length
+          ? parsed.criterionScores.map(c => ({
+              ...c,
+              score: isOffTopic ? Math.min(2.5, Number(c.score) || 1.5) : (Number(c.score) || finalScore)
+            }))
+          : rubric.map(r => ({ name: r.name, weight: r.weight, score: finalScore }));
+
         return {
-          score: typeof parsed.score === 'number' ? parsed.score : 7.2,
-          feedback: parsed.feedback || 'Presentación evaluada conforme a los criterios de 4º ESO.',
+          offTopic: isOffTopic,
+          score: finalScore,
+          feedback: parsed.feedback || (isOffTopic
+            ? `El PDF entregado no trata sobre el encargo ${task.id} (${task.title}).`
+            : 'Presentación evaluada conforme a los criterios de 4º ESO.'),
           visualFeedback: parsed.visualFeedback || 'Buena organización visual por diapositivas.',
-          strengths: Array.isArray(parsed.strengths) && parsed.strengths.length ? parsed.strengths : ['Estructura adecuada al estándar curricular.'],
-          weaknesses: Array.isArray(parsed.weaknesses) && parsed.weaknesses.length ? parsed.weaknesses : ['Conviene reforzar con algún dato numérico adicional.'],
+          strengths: Array.isArray(parsed.strengths) && parsed.strengths.length
+            ? parsed.strengths
+            : [isOffTopic ? 'Presentación visual ordenada, pero temática incorrecta.' : 'Estructura adecuada al estándar curricular.'],
+          weaknesses: Array.isArray(parsed.weaknesses) && parsed.weaknesses.length
+            ? parsed.weaknesses
+            : [isOffTopic ? `No desarrolla los contenidos propios de "${task.title}".` : 'Conviene reforzar con algún dato numérico adicional.'],
           defenseDetails: normalizeDefenseEval(parsed.defenseEval),
-          criterionScores: Array.isArray(parsed.criterionScores) && parsed.criterionScores.length ? parsed.criterionScores : rubric.map(r => ({ name: r.name, weight: r.weight, score: parsed.score || 7.2 }))
+          criterionScores: critScores
         };
       } catch (err) {
-        const wordCount = pdfState.extractedText.split(/\s+/).length;
-        const baseScore = wordCount > 180 ? 7.6 : wordCount > 80 ? 6.5 : 5.2;
+        const normText = (pdfState.extractedText || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const wordCount = normText.split(/\s+/).filter(Boolean).length;
+        const keywords = TASK_REQUIRED_KEYWORDS[task.id] || [];
+        const matchedKeywords = keywords.filter(kw => normText.includes(kw));
+        const matchRatio = keywords.length > 0 ? matchedKeywords.length / keywords.length : 0.5;
+        const isOffTopic = keywords.length > 0 && (matchedKeywords.length < 2 || matchRatio < 0.22);
+
+        if (isOffTopic) {
+          const lowScore = matchedKeywords.length === 1 ? 2.0 : 1.2;
+          return {
+            offTopic: true,
+            score: lowScore,
+            feedback: `Trabajo fuera de tema: el PDF apenas contiene conceptos clave del encargo ${task.id} (${task.title}).`,
+            visualFeedback: `Se han procesado ${pdfState.numPages} diapositivas, pero el contenido no corresponde al encargo solicitado.`,
+            strengths: ['Formato PDF entregado correctamente.'],
+            weaknesses: [
+              `El documento no aborda los contenidos específicos requeridos para "${task.title}".`,
+              'Revisa el enunciado y la rúbrica del encargo antes de volver a licitar.'
+            ],
+            defenseDetails: normalizeDefenseEval(null),
+            criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: lowScore }))
+          };
+        }
+
+        const baseScore = Math.min(8.5, Math.max(5.0, Math.round((4.5 + matchRatio * 3.5 + (wordCount > 150 ? 0.6 : 0)) * 10) / 10));
         return {
+          offTopic: false,
           score: baseScore,
-          feedback: 'Auditoría completada sobre el texto y estructura de diapositivas entregadas.',
+          feedback: `Auditoría temática completada (${matchedKeywords.length}/${keywords.length} conceptos clave detectados para ${task.id}).`,
           visualFeedback: `Presentación de ${pdfState.numPages} diapositivas procesada correctamente.`,
-          strengths: ['Entrega ajustada al formato de diapositivas y temática del encargo.'],
-          weaknesses: ['Se recomienda incluir más datos científicos verificables y esquemas propios.'],
+          strengths: [`Incluye conceptos clave del encargo: ${matchedKeywords.slice(0, 4).join(', ')}.`],
+          weaknesses: ['Conecta la clave API de Gemini en el panel docente para activar la revisión semántica completa con visión.'],
           defenseDetails: normalizeDefenseEval(null),
           criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: baseScore }))
         };
