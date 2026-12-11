@@ -3300,14 +3300,14 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
             if (window.appState.submissions[teamCode]) {
               delete window.appState.submissions[teamCode];
             }
-            Object.keys(window.appState.submissions).forEach(k => {
+            for (const k of Object.keys(window.appState.submissions)) {
               if (k.startsWith(teamCode + '_') || window.appState.submissions[k]?.teamCode === teamCode) {
                 delete window.appState.submissions[k];
-                if (window.db && window.doc && window.deleteDoc) {
-                  window.deleteDoc(window.doc(window.db, 'artifacts', appId, 'public', 'data', 'submissions', k)).catch(() => {});
+                if (!useLocalFallback && currentUser) {
+                  await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', k)).catch(() => {});
                 }
               }
-            });
+            }
           }
         }
 
@@ -3316,28 +3316,23 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
           if (window.appState.peerEvaluations) {
             delete window.appState.peerEvaluations[teamCode];
           }
-          if (window.db && window.doc && window.deleteDoc) {
-            await window.deleteDoc(window.doc(window.db, 'artifacts', appId, 'public', 'data', 'peerEvaluations', teamCode)).catch(() => {});
+          if (!useLocalFallback && currentUser) {
+            await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peerEvaluations', teamCode)).catch(() => {});
           }
         }
 
-        // Guardar cambios del equipo en Firestore
-        if (Object.keys(teamUpdates).length > 0) {
-          if (typeof saveTeamToFirestore === 'function') {
-            await saveTeamToFirestore(teamCode);
-          } else if (window.db && window.doc && window.updateDoc) {
-            const ref = window.doc(window.db, 'artifacts', appId, 'public', 'data', 'teams', teamCode);
-            await window.updateDoc(ref, teamUpdates);
-          }
+        // Guardar cambios del equipo directamente en Firestore
+        if (Object.keys(teamUpdates).length > 0 && !useLocalFallback && currentUser) {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teams', teamCode), teamUpdates, { merge: true });
         }
 
         if (!skipConfirm) {
-          if (typeof renderApp === 'function') renderApp();
-          alert('Reseteo aplicado correctamente.');
+          if (typeof showToast === 'function') showToast('Reseteo guardado en la base de datos.', 'success');
+          renderApp();
         }
       } catch (err) {
         console.error('Error al resetear:', err);
-        if (!skipConfirm) alert('Error al resetear: ' + err.message);
+        if (!skipConfirm) alert('Error al guardar en Firebase: ' + err.message);
       } finally {
         if (!skipConfirm) isResettingSectionAdmin = false;
       }
@@ -3351,8 +3346,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         for (const code of Object.keys(window.appState.teams || {})) {
           await window.resetTeamSectionAdmin(code, 'economy', true);
         }
-        if (typeof renderApp === 'function') renderApp();
-        alert('Cajas y extractos de todos los equipos reiniciados a 100.000 €.');
+        if (typeof showToast === 'function') showToast('Todas las cajas reiniciadas a 100.000 € en Firestore.', 'success');
+        renderApp();
       } finally {
         isResettingSectionAdmin = false;
       }
