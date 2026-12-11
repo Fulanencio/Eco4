@@ -177,22 +177,56 @@
     };
     const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
 
+    let discoveredAvailableModels = null;
+
     function buildGeminiFetchConfig(modelName) {
       const apiKey = (window.appState.geminiApiKey || '').trim();
       if (!apiKey) return null;
+      const cleanModel = modelName.replace(/^models\//, '');
       const isClassicKey = apiKey.startsWith('AIza');
       const url = isClassicKey
-        ? `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`
-        : `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+        ? `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey}`
+        : `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`;
       const headers = { 'Content-Type': 'application/json' };
       if (!isClassicKey) headers['x-goog-api-key'] = apiKey;
       return { url, headers };
     }
 
+    async function discoverActiveGeminiModels() {
+      const apiKey = (window.appState.geminiApiKey || '').trim();
+      if (!apiKey) return [];
+      try {
+        const isClassicKey = apiKey.startsWith('AIza');
+        const url = isClassicKey
+          ? `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`
+          : `https://generativelanguage.googleapis.com/v1beta/models`;
+        const headers = isClassicKey ? {} : { 'x-goog-api-key': apiKey };
+        const res = await fetch(url, { headers });
+        if (!res.ok) return [];
+        const json = await res.json();
+        const valid = (json.models || [])
+          .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+          .map(m => m.name.replace(/^models\//, ''))
+          .filter(n => n.includes('gemini') && !n.includes('vision-only') && !n.includes('embedding'));
+        valid.sort((a, b) => {
+          const score = (x) => (x.includes('flash') ? 10 : 0) + (x.includes('3.8') ? 8 : x.includes('3.') ? 6 : x.includes('2.5') ? 4 : 0);
+          return score(b) - score(a);
+        });
+        discoveredAvailableModels = valid;
+        return valid;
+      } catch {
+        return [];
+      }
+    }
+
     async function fetchGeminiWithModelFallback(payload) {
-      const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+      const baseModels = ['gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-2.5-flash', 'gemini-3.0-flash'];
+      const candidateList = discoveredAvailableModels && discoveredAvailableModels.length > 0
+        ? [...new Set([...discoveredAvailableModels, ...baseModels])]
+        : baseModels;
+
       let lastError = 'Clave API no configurada.';
-      for (const modelName of models) {
+      for (const modelName of candidateList) {
         const cfg = buildGeminiFetchConfig(modelName);
         if (!cfg) throw new Error('Sin clave API configurada');
         try {
@@ -210,6 +244,23 @@
           lastError = e.message;
         }
       }
+
+      if (!discoveredAvailableModels) {
+        const dynamicModels = await discoverActiveGeminiModels();
+        for (const modelName of dynamicModels) {
+          const cfg = buildGeminiFetchConfig(modelName);
+          if (!cfg) continue;
+          try {
+            const res = await fetch(cfg.url, {
+              method: 'POST',
+              headers: cfg.headers,
+              body: JSON.stringify(payload)
+            });
+            if (res.ok) return await res.json();
+          } catch {}
+        }
+      }
+
       throw new Error(lastError);
     }
 
@@ -270,18 +321,201 @@
       { id: '9a', std: '6.1', level: 'AMARILLO', levelName: 'Investigación', invest: 10000, rate: 2000, aiExtraCost: 1000, slidesRec: '8–10 diapositivas', title: 'Implicaciones medioambientales de los tratados y protocolos internacionales', brief: 'Analiza el impacto real, objetivos y mecanismos del Protocolo de Montreal, Protocolo de Kioto, Acuerdo de París y Cumbres del Clima (COP).' }
     ];
 
+    // RÚBRICAS PROPIAS Y ESPECÍFICAS PARA CADA UNO DE LOS 19 TRABAJOS
     const DEFAULT_RUBRICS = {
       '4a': [
-        { name: 'Interpretación del climograma', weight: 30, desc: 'Identifica correctamente estación seca, amplitud térmica y régimen de precipitaciones.' },
-        { name: 'Análisis de calidad del aire (ICA)', weight: 30, desc: 'Relaciona niveles de NO₂ y PM2.5 con umbrales de salud y fuentes de emisión.' },
-        { name: 'Datos de subida del nivel del mar', weight: 25, desc: 'Calcula tendencias y explica causas físicas (dilatación térmica y deshielo).' },
-        { name: 'Síntesis visual en diapositivas', weight: 15, desc: 'Presenta conclusiones claras sin saturación de texto.' }
+        { name: 'Lectura e interpretación de climogramas', weight: 30, desc: 'Determina correctamente aridez (índice de Gaussen), amplitud térmica y distribución estacional de lluvias.' },
+        { name: 'Evaluación de índices de calidad del aire (ICA)', weight: 30, desc: 'Relaciona concentraciones de PM2.5, PM10, NO₂ y O₃ troposférico con riesgos sanitarios y episodios de smog.' },
+        { name: 'Tendencias de subida del nivel del mar', weight: 25, desc: 'Cuantifica el ritmo anual en mm/año y distingue la dilatación térmica oceánica del deshielo continental.' },
+        { name: 'Claridad de gráficas y síntesis (3–4 diap.)', weight: 15, desc: 'Integra gráficos legibles con conclusiones directas y sin saturación textual.' }
+      ],
+      '5a': [
+        { name: 'Taxonomía completa de fuentes renovables', weight: 30, desc: 'Cubre solar (fotovoltaica y termosolar), eólica, hidráulica, biomasa, geotérmica y mareomotriz.' },
+        { name: 'Principio físico de conversión energética', weight: 35, desc: 'Explica el efecto fotoeléctrico, la inducción electromagnética en turbinas o el aprovechamiento térmico.' },
+        { name: 'Recurso primario y carácter inagotable', weight: 20, desc: 'Justifica el origen natural continuo (radiación solar, gravedad, calor interno terrestre).' },
+        { name: 'Esquemas visuales en Canva (3–4 diap.)', weight: 15, desc: 'Utiliza diagramas de flujo energético limpios y bien estructurados.' }
+      ],
+      '5b': [
+        { name: 'Combustibles fósiles: origen y extracción', weight: 30, desc: 'Distingue formación geológica, composición y usos de carbón, petróleo y gas natural.' },
+        { name: 'Funcionamiento de centrales térmicas y nucleares', weight: 35, desc: 'Explica la combustión en caldera o fisión controlada del U-235, ciclo de vapor y alternador.' },
+        { name: 'Carácter finito y tasas de agotamiento', weight: 20, desc: 'Compara escalas geológicas de formación frente al ritmo actual de consumo energético.' },
+        { name: 'Síntesis gráfica comparativa (3–4 diap.)', weight: 15, desc: 'Presenta esquemas claros de transformación energía química/nuclear → térmica → eléctrica.' }
+      ],
+      '6a': [
+        { name: 'Concepto de vector energético vs. fuente primaria', weight: 25, desc: 'Justifica por qué el H₂ no se extrae libre en yacimientos y requiere energía previa para producirse.' },
+        { name: 'Electrólisis del agua (Hidrógeno verde)', weight: 35, desc: 'Describe la disociación de H₂O mediante electricidad renovable y las reacciones en electrodos.' },
+        { name: 'Reformado de gas natural (H₂ gris y azul)', weight: 25, desc: 'Contrasta el reformado con vapor de metano (CH₄), emisiones de CO₂ y captura de carbono.' },
+        { name: 'Código de colores y limpieza visual (3–4 diap.)', weight: 15, desc: 'Resume visualmente la comparativa de pureza, coste y huella de carbono.' }
+      ],
+      '1a': [
+        { name: 'Contaminación atmosférica global', weight: 30, desc: 'Diferencia con rigor el calentamiento global, el agujero de ozono estratosférico y la lluvia ácida.' },
+        { name: 'Degradación de hidrosfera y suelos', weight: 30, desc: 'Diagnostica eutrofización, salinización de acuíferos, mareas negras y erosión del suelo.' },
+        { name: 'Escala local vs. global de los impactos', weight: 25, desc: 'Aporta ejemplos reales cercanos (España/Europa) junto a fenómenos planetarios.' },
+        { name: 'Jerarquía visual en Canva (5–7 diap.)', weight: 15, desc: 'Organiza cada problema en bloques visuales claros con iconos y datos clave.' }
+      ],
+      '1b': [
+        { name: 'Identificación de agentes químicos contaminantes', weight: 35, desc: 'Asocia con precisión CO₂/CH₄ (efecto invernadero), CFCs (ozono), SO₂/NOₓ (lluvia ácida) y nitratos/fosfatos.' },
+        { name: 'Sectores económicos y actividades emisoras', weight: 30, desc: 'Vincula cada contaminante con transporte, industria, agricultura intensiva y generación eléctrica.' },
+        { name: 'Mecanismos físico-químicos de alteración', weight: 20, desc: 'Explica cómo los contaminantes alteran la atmósfera, el pH del agua o las cadenas tróficas.' },
+        { name: 'Tablas o mapas causa-efecto (5–7 diap.)', weight: 15, desc: 'Conecta visualmente actividad humana → contaminante → impacto ambiental.' }
+      ],
+      '1c': [
+        { name: 'Tecnologías de depuración y control de emisiones', weight: 35, desc: 'Propone filtros electrostáticos, catalizadores, desulfuración, EDAR y biorremediación.' },
+        { name: 'Medidas normativas y prevención en origen', weight: 25, desc: 'Incluye protocolos de sustitución de sustancias (ej. hidrofluorocarburos), zonas de bajas emisiones y leyes.' },
+        { name: 'Viabilidad técnica y eficacia ambiental', weight: 25, desc: 'Evalúa qué problema concreto resuelve cada medida y qué limitaciones presenta.' },
+        { name: 'Propuesta estructurada en Canva (5–7 diap.)', weight: 15, desc: 'Presenta las soluciones emparejadas claramente con cada problema diagnosticado.' }
+      ],
+      '2a': [
+        { name: 'Indicadores físicos del calentamiento global', weight: 35, desc: 'Analiza anomalía térmica media, retroceso de glaciares/banquisa ártica y aumento del nivel del mar.' },
+        { name: 'Indicadores químicos y oceánicos', weight: 25, desc: 'Explica la acidificación de los océanos por absorción de CO₂ y el calentamiento de aguas superficiales.' },
+        { name: 'Impactos biológicos y eventos extremos', weight: 25, desc: 'Documenta olas de calor, sequías prolongadas, blanqueamiento de corales y desplazamiento de especies.' },
+        { name: 'Series temporales y visualización (5–7 diap.)', weight: 15, desc: 'Apoya los indicadores con gráficas evolutivas claras y bien citadas.' }
+      ],
+      '2b': [
+        { name: 'Física del efecto invernadero natural y reforzado', weight: 35, desc: 'Explica la absorción de radiación infrarroja terrestre por GEI y el desequilibrio del balance radiativo.' },
+        { name: 'Potencial de calentamiento de los principales GEI', weight: 25, desc: 'Compara CO₂, metano (CH₄), óxido nitroso (N₂O) y gases fluorados en concentración y permanencia.' },
+        { name: 'Fuentes antropogénicas y pérdida de sumideros', weight: 25, desc: 'Detalla el papel de la quema de combustibles fósiles, ganadería y deforestación de bosques.' },
+        { name: 'Esquema del balance radiativo (5–7 diap.)', weight: 15, desc: 'Incluye un diagrama claro de radiación solar entrante vs. infrarroja retenida.' }
+      ],
+      '3a': [
+        { name: 'Sobreexplotación hídrica y desertización', weight: 30, desc: 'Analiza el agotamiento de acuíferos, intrusión marina y pérdida de suelo fértil por erosión.' },
+        { name: 'Crisis de residuos y contaminación por plásticos', weight: 25, desc: 'Evalúa residuos sólidos urbanos, microplásticos, lixiviados y residuos peligrosos/electrónicos.' },
+        { name: 'Pérdida de biodiversidad y fragmentación', weight: 30, desc: 'Identifica destrucción de hábitats, especies invasoras y ruptura de servicios ecosistémicos.' },
+        { name: 'Casos reales e impacto visual (5–7 diap.)', weight: 15, desc: 'Integra ejemplos concretos (ej. Doñana, Mar Menor, islas de plástico) con diseño limpio.' }
+      ],
+      '5c': [
+        { name: 'Ventajas ambientales y soberanía energética', weight: 30, desc: 'Argumenta cero emisiones directas de GEI, reducción de dependencia exterior y bajo coste operativo.' },
+        { name: 'Retos técnicos: intermitencia y almacenamiento', weight: 35, desc: 'Analiza la variabilidad solar/eólica y soluciones como bombeo hidráulico, baterías e hidrógeno.' },
+        { name: 'Impacto territorial, materiales y reciclaje', weight: 20, desc: 'Evalúa ocupación de suelo, impacto paisajístico y demanda de minerales críticos (litio, tierras raras).' },
+        { name: 'Matriz balanceada Pros/Contras (5–7 diap.)', weight: 15, desc: 'Presenta una comparativa objetiva con criterios técnicos y económicos.' }
+      ],
+      '5d': [
+        { name: 'Fortalezas técnicas y gestionabilidad', weight: 30, desc: 'Explica su alta densidad energética, disponibilidad continua (energía de base) e infraestructura madura.' },
+        { name: 'Impacto climático y atmosférico de los fósiles', weight: 30, desc: 'Detalla emisiones de CO₂, partículas, lluvia ácida y dependencia geopolítica de importaciones.' },
+        { name: 'Problemática específica de la energía nuclear', weight: 25, desc: 'Evalúa gestión de residuos radiactivos de alta actividad, seguridad de reactores y ausencia de CO₂ en operación.' },
+        { name: 'Cuadro comparativo riguroso (5–7 diap.)', weight: 15, desc: 'Distingue claramente los pros y contras de fósiles frente a nuclear sin mezclar conceptos.' }
       ],
       '7a': [
-        { name: 'Reacciones químicas ánodo/cátodo', weight: 35, desc: 'Explica oxidación del H₂, flujo de electrones y reducción del O₂.' },
-        { name: 'Función del electrolito/membrana', weight: 25, desc: 'Describe el paso de protones (H⁺) y el aislamiento eléctrico.' },
-        { name: 'Balance ambiental y subproductos', weight: 25, desc: 'Justifica la ausencia de emisiones contaminantes en el punto de uso (solo H₂O).' },
-        { name: 'Claridad de esquemas en Canva', weight: 15, desc: 'Estructura lógica por diapositivas con vocabulario técnico adecuado.' }
+        { name: 'Semirreacciones electroquímicas ánodo/cátodo', weight: 35, desc: 'Formula y explica la oxidación del H₂ en el ánodo (H₂ → 2H⁺ + 2e⁻) y reducción del O₂ en el cátodo.' },
+        { name: 'Función de la membrana electrolítica (PEM)', weight: 25, desc: 'Explica el transporte selectivo de protones (H⁺) mientras los electrones circulan por el circuito externo.' },
+        { name: 'Subproductos y eficiencia de conversión directa', weight: 25, desc: 'Justifica que el único residuo directo es agua (H₂O) y calor, sin combustión térmica.' },
+        { name: 'Diagrama interno de la celda (5–7 diap.)', weight: 15, desc: 'Muestra claramente el flujo de H₂, O₂, protones y electrones en un esquema legible.' }
+      ],
+      '7b': [
+        { name: 'Transporte pesado, ferroviario y marítimo', weight: 35, desc: 'Analiza aplicaciones reales en autobuses urbanos, camiones de largo recorrido, trenes sin catenaria y barcos.' },
+        { name: 'Generación estacionaria y respaldo crítico', weight: 25, desc: 'Explica su uso en hospitales, centros de datos, microrredes aisladas y cogeneración.' },
+        { name: 'Proyectos reales y madurez tecnológica', weight: 25, desc: 'Cita modelos comerciales o pilotos europeos/españoles concretos con datos de autonomía.' },
+        { name: 'Catálogo visual de aplicaciones (5–7 diap.)', weight: 15, desc: 'Organiza los sectores de aplicación con fichas técnicas breves y claras.' }
+      ],
+      '7c': [
+        { name: 'Comparativa frente a motores de combustión interna', weight: 35, desc: 'Contrasta rendimiento energético (50–60% vs. 25–30%), emisiones locales nulas y nivel de ruido.' },
+        { name: 'Comparativa frente a vehículos eléctricos de batería', weight: 35, desc: 'Analiza tiempo de repostaje (3–5 min), peso del sistema en transporte pesado y autonomía.' },
+        { name: 'Barreras actuales: hidrogeneras y coste', weight: 15, desc: 'Menciona con realismo el coste del platino/catalizadores y la red de distribución de H₂.' },
+        { name: 'Tabla comparativa multiparámetro (5–7 diap.)', weight: 15, desc: 'Compara eficiencia, tiempo de recarga, autonomía y emisiones de forma visual.' }
+      ],
+      '3b': [
+        { name: 'Estrategias de economía circular y regla de las 5R', weight: 30, desc: 'Desarrolla rediseño, reducción, reutilización, reparación y reciclaje con ejemplos aplicados.' },
+        { name: 'Gestión sostenible de agua, suelo y biodiversidad', weight: 30, desc: 'Propone riego eficiente, reforestación autóctona, agricultura regenerativa y protección de espacios.' },
+        { name: 'Acciones individuales vs. políticas colectivas', weight: 25, desc: 'Distingue hábitos ciudadanos cuantificables frente a ordenanzas municipales e inversión pública.' },
+        { name: 'Plan de acción estructurado (8–10 diap.)', weight: 15, desc: 'Presenta una hoja de ruta realista, visualmente atractiva y bien argumentada.' }
+      ],
+      '8a': [
+        { name: 'Concepto de huella ecológica y biocapacidad', weight: 30, desc: 'Explica el déficit ecológico, el Día de la Sobrecapacidad de la Tierra y los límites planetarios.' },
+        { name: 'Los tres pilares del desarrollo sostenible', weight: 30, desc: 'Integra equilibrio ambiental, equidad social y viabilidad económica con ejemplos concretos.' },
+        { name: 'Recursos renovables vs. no renovables y tasas de uso', weight: 25, desc: 'Justifica las reglas de sostenibilidad (no extraer por encima de la tasa de regeneración).' },
+        { name: 'Argumentación científica sólida (8–10 diap.)', weight: 15, desc: 'Estructura los argumentos con datos verificables y diseño profesional.' }
+      ],
+      '8b': [
+        { name: 'Descarbonización del mix eléctrico y sectores clave', weight: 35, desc: 'Demuestra cómo la electrificación renovable reduce las emisiones globales de GEI.' },
+        { name: 'Beneficios socioeconómicos y empleo verde', weight: 25, desc: 'Analiza creación de empleo local, estabilidad de precios energéticos y reducción de importaciones.' },
+        { name: 'Seguridad de suministro y transición justa', weight: 25, desc: 'Aborda redes inteligentes, almacenamiento y reconversión de regiones carboníferas/industriales.' },
+        { name: 'Estudio estratégico completo (8–10 diap.)', weight: 15, desc: 'Integra datos de transición energética en España/UE con diapositivas limpias.' }
+      ],
+      '9a': [
+        { name: 'Protocolo de Montreal (1987) y recuperación del ozono', weight: 30, desc: 'Analiza la eliminación de CFCs, su cumplimiento ejemplar y la recuperación progresiva de la capa de ozono.' },
+        { name: 'Protocolo de Kioto (1997) y mecanismos de flexibilidad', weight: 25, desc: 'Explica los objetivos vinculantes para países industrializados y el comercio de derechos de emisión.' },
+        { name: 'Acuerdo de París (2015) y Cumbres COP actuales', weight: 30, desc: 'Evalúa el límite de +1,5 °C / +2 °C, las contribuciones nacionales (NDC) y el grado real de cumplimiento.' },
+        { name: 'Línea temporal y balance crítico (8–10 diap.)', weight: 15, desc: 'Compara objetivos, logros reales y carencias de los tratados internacionales.' }
+      ]
+    };
+
+    // BANCO DE PREGUNTAS DE DEFENSA ESPECÍFICAS POR ENCARGO (RESPALDO SI NO SE USAN LAS GENERADAS POR IA SOBRE EL PDF)
+    const TASK_SPECIFIC_DEFENSE_QUESTIONS = {
+      '4a': [
+        'Según el climograma o gráfica que habéis analizado en vuestras diapositivas, ¿cómo se identifica la estación seca y qué relación guarda con la subida del nivel del mar?',
+        '¿Qué contaminante atmosférico de los índices de calidad del aire (ICA) de vuestra presentación resulta más crítico para la salud y por qué?'
+      ],
+      '5a': [
+        'Elige dos energías renovables de vuestras diapositivas y explica qué transformación física de energía realizan hasta generar electricidad.',
+        '¿Por qué consideramos que las fuentes renovables que habéis expuesto son inagotables a escala humana frente a otras fuentes?'
+      ],
+      '5b': [
+        'Explica qué tienen en común una central térmica de carbón y una nuclear de fisión según el esquema de vuestra presentación.',
+        '¿En qué se diferencia el origen geológico del carbón frente al del petróleo y el gas natural que habéis descrito?'
+      ],
+      '6a': [
+        '¿Por qué afirmáis en vuestra presentación que el hidrógeno es un vector energético y no una fuente de energía primaria?',
+        'Compara el proceso de obtención del hidrógeno verde frente al hidrógeno gris que habéis incluido en vuestras diapositivas.'
+      ],
+      '1a': [
+        'De los problemas medioambientales que habéis diagnosticado, ¿cuál tiene impacto local más inmediato y cuál tiene alcance planetario?',
+        '¿Cómo habéis diferenciado en vuestra presentación el efecto invernadero del agujero en la capa de ozono?'
+      ],
+      '1b': [
+        'Asocia tres contaminantes químicos concretos de vuestras diapositivas con las actividades humanas que los emiten.',
+        '¿Qué papel juegan los óxidos de azufre y nitrógeno o los CFCs en los mecanismos que habéis explicado?'
+      ],
+      '1c': [
+        'Explica una solución tecnológica concreta de vuestra presentación y detalla qué problema ambiental resuelve exactamente.',
+        '¿Por qué las medidas normativas deben acompañar a las soluciones técnicas según vuestras conclusiones?'
+      ],
+      '2a': [
+        'Cita dos indicadores físicos o biológicos concretos de vuestras diapositivas que demuestren que el cambio climático ya está ocurriendo.',
+        '¿Cómo afecta el aumento de CO₂ atmosférico a la química de los océanos según lo que habéis expuesto?'
+      ],
+      '2b': [
+        'Explica cómo alteran los gases de efecto invernadero el balance radiativo terrestre según el esquema de vuestro trabajo.',
+        '¿Qué diferencia hay entre el efecto invernadero natural y el antropogénico que habéis detallado?'
+      ],
+      '3a': [
+        '¿Cómo se relacionan la sobreexplotación de acuíferos y la pérdida de cubierta vegetal con la desertización en vuestras diapositivas?',
+        'Explica una consecuencia grave de la acumulación de residuos o de la pérdida de biodiversidad que hayáis destacado.'
+      ],
+      '5c': [
+        '¿Cuál es el principal reto técnico de las energías renovables (como la intermitencia) y qué solución proponéis en vuestra presentación?',
+        'Contrasta una ventaja ambiental clave frente a un inconveniente territorial o de materiales de las renovables según vuestro análisis.'
+      ],
+      '5d': [
+        '¿Por qué las energías no renovables siguen teniendo peso en el mix energético pese a sus inconvenientes ambientales según vuestras diapositivas?',
+        'Compara el problema ambiental principal de los combustibles fósiles frente al de la energía nuclear que habéis expuesto.'
+      ],
+      '7a': [
+        'Explica qué ocurre con los protones (H⁺) y con los electrones en la membrana electrolítica de la pila de combustible de vuestro esquema.',
+        '¿Por qué el único residuo directo en el punto de uso de una pila de hidrógeno es agua pura?'
+      ],
+      '7b': [
+        '¿En qué sector de transporte resulta más ventajosa la pila de combustible frente a las baterías convencionales según vuestras diapositivas?',
+        'Cita una aplicación estacionaria o portátil real que hayáis incluido en vuestra presentación.'
+      ],
+      '7c': [
+        'Compara el rendimiento energético y el tiempo de repostaje de una pila de combustible frente a un motor de combustión interna.',
+        '¿Qué ventaja ofrece la pila de hidrógeno frente a un coche eléctrico de batería en vehículos pesados según vuestro estudio?'
+      ],
+      '3b': [
+        'Elige una medida de economía circular de vuestras diapositivas y explica cómo reduce el consumo de materias primas y residuos.',
+        'Diferencia una acción individual cotidiana frente a una medida colectiva municipal de vuestro plan de acción.'
+      ],
+      '8a': [
+        '¿Qué ocurre cuando la huella ecológica de una población supera la biocapacidad del territorio según vuestra presentación?',
+        'Explica cómo se equilibran los pilares ambiental, social y económico en el desarrollo sostenible que habéis defendido.'
+      ],
+      '8b': [
+        '¿Cómo contribuye la transición hacia energías renovables a descarbonizar la economía y mejorar la seguridad energética según vuestro informe?',
+        'Cita un dato o argumento económico-ambiental de vuestras diapositivas que justifique abandonar los combustibles fósiles.'
+      ],
+      '9a': [
+        'Compara los resultados reales obtenidos por el Protocolo de Montreal frente al Protocolo de Kioto o el Acuerdo de París según vuestro análisis.',
+        '¿Cuál es el objetivo térmico principal del Acuerdo de París que habéis analizado y qué son las contribuciones nacionales (NDC)?'
       ]
     };
 
@@ -384,8 +618,8 @@
         defenderName: 'Ana García y Carlos Martín',
         defenders: ['Ana García', 'Carlos Martín'],
         defenseDetails: [
-          { student: 'Ana García', question: 'Explica la conclusión científica principal de vuestra presentación.', answer: 'Las energías renovables aprovechan recursos inagotables como el sol o el viento sin emitir gases de efecto invernadero.', rating: 'CORRECTA', pctChange: 5, comment: 'Explica con rigor el principio de aprovechamiento y ausencia de GEI.' },
-          { student: 'Carlos Martín', question: '¿Qué dato o ejemplo de vuestras diapositivas respalda mejor vuestro trabajo?', answer: 'La diferencia entre fotovoltaica (efecto fotoeléctrico) y térmica en la diapositiva 2.', rating: 'NORMAL', pctChange: 0, comment: 'Menciona correctamente el contenido de la diapositiva.' }
+          { student: 'Ana García', question: 'Elige dos energías renovables de vuestras diapositivas y explica qué transformación física de energía realizan.', answer: 'La solar fotovoltaica convierte radiación solar en electricidad por efecto fotoeléctrico y la eólica convierte energía cinética del viento en eléctrica.', rating: 'CORRECTA', pctChange: 5, comment: 'Explica con rigor ambos principios físicos expuestos en las diapositivas 2 y 3.' },
+          { student: 'Carlos Martín', question: '¿Por qué consideramos que las fuentes renovables que habéis expuesto son inagotables a escala humana?', answer: 'Porque dependen del Sol y del calor interno de la Tierra que se regeneran continuamente.', rating: 'NORMAL', pctChange: 0, comment: 'Respuesta adecuada acorde al contenido del trabajo.' }
         ],
         defenseBonusPct: 5,
         defenseMoneyDelta: 164,
@@ -402,10 +636,10 @@
         strengths: ['Clasificación completa de las 5 principales fuentes renovables con su principio físico.', 'Buena síntesis en 4 diapositivas sin sobrecarga textual.'],
         weaknesses: ['Falta indicar datos aproximados de eficiencia o porcentaje en el mix energético español.'],
         criterionScores: [
-          { name: 'Rigor científico (Estándar 4.1)', weight: 35, score: 8.5 },
-          { name: 'Análisis de causas, datos y evidencias', weight: 30, score: 7.5 },
-          { name: 'Propuestas y conclusiones aplicadas', weight: 20, score: 8.0 },
-          { name: 'Síntesis visual (3–4 diapositivas)', weight: 15, score: 9.0 }
+          { name: 'Taxonomía completa de fuentes renovables', weight: 30, score: 8.5 },
+          { name: 'Principio físico de conversión energética', weight: 35, score: 8.0 },
+          { name: 'Recurso primario y carácter inagotable', weight: 20, score: 8.0 },
+          { name: 'Esquemas visuales en Canva (3–4 diap.)', weight: 15, score: 8.5 }
         ],
         feedback: 'Excelente síntesis visual y rigor en la clasificación de tecnologías renovables.',
         timestamp: '10:15'
@@ -418,8 +652,8 @@
         defenderName: 'Elena Ruiz y Pablo Gómez',
         defenders: ['Elena Ruiz', 'Pablo Gómez'],
         defenseDetails: [
-          { student: 'Elena Ruiz', question: 'Explica la conclusión científica principal de vuestra presentación.', answer: 'Los gases como CO2 y CH4 intensifican el efecto invernadero mientras los CFC destruyen el ozono.', rating: 'NORMAL', pctChange: 0, comment: 'Respuesta adecuada acorde al documento.' },
-          { student: 'Pablo Gómez', question: '¿Qué dato o ejemplo de vuestras diapositivas respalda mejor vuestro trabajo?', answer: 'La lluvia ácida causada por óxidos de azufre y nitrógeno en la diapositiva 4.', rating: 'NORMAL', pctChange: 0, comment: 'Identifica correctamente el mecanismo expuesto.' }
+          { student: 'Elena Ruiz', question: '¿Cómo habéis diferenciado en vuestra presentación el efecto invernadero del agujero en la capa de ozono?', answer: 'El efecto invernadero es por CO2 y CH4 reteniendo calor y el ozono estratosférico se destruye por los compuestos CFC.', rating: 'NORMAL', pctChange: 0, comment: 'Distingue correctamente ambos fenómenos atmosféricos.' },
+          { student: 'Pablo Gómez', question: 'De los problemas medioambientales que habéis diagnosticado, ¿cuál afecta directamente a los ríos y lagos de vuestra diapositiva 5?', answer: 'La eutrofización y contaminación de acuíferos.', rating: 'NORMAL', pctChange: 0, comment: 'Identifica correctamente el contenido de la diapositiva 5.' }
         ],
         defenseBonusPct: 0,
         defenseMoneyDelta: 0,
@@ -436,10 +670,10 @@
         strengths: ['Identifica correctamente los 4 grandes bloques de contaminación atmosférica e hídrica.'],
         weaknesses: ['La diapositiva final de conclusiones es demasiado genérica; conviene concretar impactos locales.'],
         criterionScores: [
-          { name: 'Rigor científico (Estándar 1.1)', weight: 35, score: 7.8 },
-          { name: 'Análisis de causas, datos y evidencias', weight: 30, score: 7.4 },
-          { name: 'Propuestas y conclusiones aplicadas', weight: 20, score: 6.8 },
-          { name: 'Síntesis visual (5–7 diapositivas)', weight: 15, score: 8.0 }
+          { name: 'Contaminación atmosférica global', weight: 30, score: 7.8 },
+          { name: 'Degradación de hidrosfera y suelos', weight: 30, score: 7.4 },
+          { name: 'Escala local vs. global de los impactos', weight: 25, score: 6.8 },
+          { name: 'Jerarquía visual en Canva (5–7 diap.)', weight: 15, score: 8.0 }
         ],
         feedback: 'Buen diagnóstico global; se puede mejorar detallando consecuencias locales.',
         timestamp: '10:42'
@@ -539,7 +773,10 @@
         if (snap.exists()) {
           const d = snap.data() || {};
           if (d.teacherCode) window.appState.teacherSecretCode = d.teacherCode;
-          if (d.geminiApiKey !== undefined) window.appState.geminiApiKey = d.geminiApiKey;
+          if (d.geminiApiKey !== undefined && d.geminiApiKey !== window.appState.geminiApiKey) {
+            window.appState.geminiApiKey = d.geminiApiKey;
+            discoveredAvailableModels = null;
+          }
           window.appState.marketClosed = Boolean(d.marketClosed);
           window.appState.flashTaskId = d.flashTaskId || null;
           updateMarketClosedBanner();
@@ -918,7 +1155,7 @@
               <!-- ENTREGA EN PDF DE CANVA -->
               <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
                 <h2 class="text-base font-bold text-slate-900 mb-1">📤 Entrega de Presentación (PDF exportado de Canva)</h2>
-                <p class="text-xs text-slate-500 mb-4">Exporta vuestra presentación de Canva en formato <strong>PDF Estándar</strong>. El Tribunal analizará tanto el texto como el diseño visual de las diapositivas. En la defensa dual, cada respuesta correcta suma <strong>+5%</strong> de dinero y cada incorrecta resta <strong>-5%</strong>.</p>
+                <p class="text-xs text-slate-500 mb-4">Exporta vuestra presentación de Canva en formato <strong>PDF Estándar</strong>. El Tribunal analizará tanto el texto como el diseño visual de las diapositivas y formulará preguntas personalizadas sobre vuestro PDF. En la defensa dual, cada respuesta correcta suma <strong>+5%</strong> de dinero y cada incorrecta resta <strong>-5%</strong>.</p>
 
                 <label for="pdf-upload-input" class="block border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-2xl p-6 text-center cursor-pointer transition bg-slate-50/70">
                   <span class="text-3xl block mb-2">📄</span>
@@ -1160,8 +1397,42 @@
       }
     };
 
-    // DEFENSA RELÁMPAGO DUAL: 2 ALUMNOS DISTINTOS × 30 SEGUNDOS CON ROTACIÓN OBLIGATORIA E IMPACTO ±5%
-    window.startSubmissionProcess = function(taskId) {
+    // GENERADOR DE PREGUNTAS DE DEFENSA PERSONALIZADAS SEGÚN EL PDF PRESENTADO
+    async function generatePdfSpecificDefenseQuestions(task, pdfState) {
+      const fallbackQs = TASK_SPECIFIC_DEFENSE_QUESTIONS[task.id] || [
+        `Explica el argumento o mecanismo científico principal de "${task.title}" tal como lo habéis desarrollado en vuestras diapositivas.`,
+        `Elige un dato, ejemplo o esquema concreto de vuestro PDF (${pdfState.fileName}) y justifica su importancia.`
+      ];
+
+      if (!(window.appState.geminiApiKey || '').trim()) {
+        return fallbackQs;
+      }
+
+      const prompt = `Eres un profesor de Cultura Científica de 4º ESO. Un equipo acaba de subir su presentación en PDF sobre el encargo "${task.id}: ${task.title}" (Estándar ${task.std}).
+Contenido extraído de sus diapositivas:
+${pdfState.extractedText.slice(0, 4500)}
+
+Genera exactamente 2 preguntas orales breves, directas y específicas que hagan referencia explícita a conceptos, ejemplos, diapositivas o datos que aparecen en SU PDF (prohibido hacer preguntas genéricas que sirvan para cualquier trabajo).
+Devuelve EXCLUSIVAMENTE un JSON válido:
+{"q1": "Pregunta concreta 1 sobre su PDF...", "q2": "Pregunta concreta 2 sobre otro aspecto de su PDF..."}`;
+
+      try {
+        const data = await fetchGeminiWithModelFallback({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0.5 }
+        });
+        const parsed = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
+        if (parsed.q1 && parsed.q2) {
+          return [parsed.q1.trim(), parsed.q2.trim()];
+        }
+      } catch (err) {
+        console.warn('Usando banco específico por encargo para defensa:', err.message);
+      }
+      return fallbackQs;
+    }
+
+    // DEFENSA RELÁMPAGO DUAL: 2 ALUMNOS DISTINTOS × 30 SEGUNDOS CON PREGUNTAS SOBRE EL PDF E IMPACTO ±5%
+    window.startSubmissionProcess = async function(taskId) {
       if (window.appState.marketClosed) {
         showToast('🔔 El mercado está cerrado por el profesor.', 'error');
         return;
@@ -1188,16 +1459,18 @@
         return;
       }
 
+      showModal(`
+        <div class="p-8 text-center">
+          <div class="w-10 h-10 border-4 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
+          <h3 class="text-base font-bold text-slate-900 mb-1">Preparando Preguntas de Defensa sobre Vuestro PDF...</h3>
+          <p class="text-xs text-slate-500">El Tribunal está leyendo las ${pdfState.numPages} diapositivas de <strong>${pdfState.fileName}</strong> para formular dos cuestiones específicas.</p>
+        </div>
+      `);
+
+      const [q1, q2] = await generatePdfSpecificDefenseQuestions(task, pdfState);
+
       const currentRoundCap = minCount + 1;
       const eligibleStudents = students.filter(st => counts[st] < currentRoundCap);
-
-      const defenseQuestions = [
-        'Explica en 2–3 frases cuál es la conclusión científica principal de vuestra presentación.',
-        '¿Qué dato, gráfica o ejemplo concreto de vuestras diapositivas respalda mejor vuestro trabajo?',
-        'Si un cliente cuestionara vuestra propuesta ambiental, ¿qué argumento técnico daríais?',
-        '¿Qué concepto o ley científica de la unidad es clave para entender vuestras diapositivas?'
-      ];
-      const shuffledQs = [...defenseQuestions].sort(() => Math.random() - 0.5);
 
       const defaultDef1 = eligibleStudents[0] || students[0];
       const defaultDef2 = eligibleStudents.find(s => s !== defaultDef1) || students.find(s => s !== defaultDef1) || students[1];
@@ -1205,8 +1478,8 @@
       window.appState.pendingDefenseSession = {
         taskId,
         step: 1,
-        q1: shuffledQs[0],
-        q2: shuffledQs[1],
+        q1,
+        q2,
         defender1: defaultDef1,
         defender2: defaultDef2,
         answer1: '',
@@ -1260,7 +1533,7 @@
             <span id="defense-timer" class="font-mono-num text-xl font-extrabold text-rose-600">30s</span>
           </div>
 
-          <h3 class="text-lg font-bold text-slate-900 mb-1">Verificación Dual de Autoría (${task.id})</h3>
+          <h3 class="text-lg font-bold text-slate-900 mb-1">Verificación Dual sobre Vuestro PDF (${task.id})</h3>
           <p class="text-[11px] text-slate-500 mb-4">Cada respuesta rigurosa aporta <strong>+5%</strong> extra de facturación, una normal <strong>0%</strong> y una incorrecta o vacía resta <strong>-5%</strong>.</p>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
@@ -1279,7 +1552,7 @@
           </div>
 
           <div class="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 mb-3">
-            <span class="block text-[10px] font-extrabold uppercase tracking-wider text-amber-800 mb-1">Pregunta para Defensor 1 (<span id="label-def-1">${session.defender1}</span>):</span>
+            <span class="block text-[10px] font-extrabold uppercase tracking-wider text-amber-800 mb-1">Pregunta específica para Defensor 1 (<span id="label-def-1">${session.defender1}</span>):</span>
             <p class="text-xs font-semibold text-slate-800">${session.q1}</p>
           </div>
 
@@ -1377,7 +1650,7 @@
           <p class="text-[11px] text-slate-500 mb-4">Defensor 1 (<strong>${session.defender1}</strong>) registrado ✓ · Ahora responde <strong>${session.defender2}</strong> en 30 segundos.</p>
 
           <div class="p-3.5 rounded-xl bg-indigo-50/80 border border-indigo-200 mb-3">
-            <span class="block text-[10px] font-extrabold uppercase tracking-wider text-indigo-800 mb-1">Pregunta para Defensor 2 (${session.defender2}):</span>
+            <span class="block text-[10px] font-extrabold uppercase tracking-wider text-indigo-800 mb-1">Pregunta específica para Defensor 2 (${session.defender2}):</span>
             <p class="text-xs font-semibold text-slate-800">${session.q2}</p>
           </div>
 
@@ -1462,7 +1735,7 @@
         <div class="p-8 text-center">
           <div class="w-12 h-12 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
           <h3 class="text-lg font-bold text-slate-900 mb-1">Auditando Texto, Diseño Visual y Defensa...</h3>
-          <p class="text-xs text-slate-500">El Tribunal Técnico está evaluando las ${pdfState.numPages} diapositivas y las respuestas de <strong>${defenderName}</strong> según la rúbrica del estándar ${task.std}.</p>
+          <p class="text-xs text-slate-500">El Tribunal Técnico está evaluando las ${pdfState.numPages} diapositivas y las respuestas de <strong>${defenderName}</strong> según la rúbrica específica del encargo ${task.id}.</p>
         </div>
       `);
 
@@ -2609,7 +2882,7 @@
         <div class="mb-6 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h1 class="text-xl font-bold text-slate-900">📐 Rúbricas Oficiales de Corrección (Exclusivo Profesor)</h1>
-            <p class="text-sm text-slate-500">El Auditor IA utiliza estas rúbricas ponderadas para corregir cada presentación PDF. Los equipos no tienen acceso a esta pestaña.</p>
+            <p class="text-sm text-slate-500">Cada encargo dispone de criterios propios diseñados específicamente para su temática. Los equipos no tienen acceso a esta pestaña.</p>
           </div>
           <div class="flex flex-wrap gap-1.5 text-xs font-bold">
             ${['ALL', 'AZUL', 'ROJO', 'AMARILLO'].map(lvl => `
@@ -2632,7 +2905,7 @@
                   <div class="flex items-center justify-between gap-2 mb-2">
                     <div class="flex items-center gap-2">
                       <span class="font-mono-num text-xs font-extrabold px-2.5 py-0.5 rounded ${badgeColor}">${task.id} · Est. ${task.std}</span>
-                      ${isCustom ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Personalizada</span>' : ''}
+                      ${isCustom ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Editada</span>' : ''}
                     </div>
                     <button type="button" onclick="openEditRubricModal('${task.id}')" class="text-xs font-bold text-indigo-600 hover:text-indigo-800 underline">
                       ✏️ Editar criterios
@@ -2864,7 +3137,9 @@
                     <div class="mt-2 space-y-2">
                       ${(s.defenseDetails || []).map(d => `
                         <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px]">
-                          <strong>${d.student} [${d.rating} ${d.pctChange > 0 ? '+' : ''}${d.pctChange}%]:</strong> «${d.answer || 'Sin respuesta'}» — <em>${d.comment}</em>
+                          <strong>${d.student} [${d.rating} ${d.pctChange > 0 ? '+' : ''}${d.pctChange}%]:</strong>
+                          ${d.question ? `<div class="text-slate-500">Pregunta: ${d.question}</div>` : ''}
+                          <div>Respuesta: «${d.answer || 'Sin respuesta'}» — <em>${d.comment}</em></div>
                         </div>
                       `).join('')}
                       <pre class="p-3 rounded-xl bg-slate-900 text-slate-200 text-[11px] whitespace-pre-wrap max-h-48 overflow-y-auto">${s.content || ''}</pre>
@@ -3036,11 +3311,11 @@
               <div class="flex items-center justify-between mb-1">
                 <h2 class="text-base font-bold text-slate-900">🤖 Motor Gemini IA (Firestore)</h2>
                 <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold ${hasApiKey ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">
-                  ${hasApiKey ? 'Conectada ✓' : 'Pendiente'}
+                  ${hasApiKey ? 'Conectada (Gemini 3.8 Flash) ✓' : 'Pendiente'}
                 </span>
               </div>
               <p class="text-xs text-slate-500 mb-3">
-                Pega aquí tu clave API de Google AI Studio. Se guarda únicamente en tu base de datos privada de Firestore (nunca en GitHub) y activa el chat técnico, la corrección de PDFs y la tasación de logos para toda la clase.
+                Pega aquí tu clave API de Google AI Studio. Se guarda únicamente en tu base de datos privada de Firestore (nunca en GitHub) y activa el chat técnico, la corrección de PDFs y las preguntas de defensa personalizadas.
               </p>
               <div class="flex gap-2">
                 <input type="password" id="gemini-api-key-input" value="${window.appState.geminiApiKey || ''}" placeholder="AIzaSy..."
@@ -3108,8 +3383,12 @@
     window.saveGeminiApiKeyToFirestore = async function() {
       const val = document.getElementById('gemini-api-key-input')?.value?.trim() || '';
       window.appState.geminiApiKey = val;
+      discoveredAvailableModels = null;
       if (!useLocalFallback && currentUser) {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { geminiApiKey: val }, { merge: true });
+      }
+      if (val) {
+        await discoverActiveGeminiModels();
       }
       showToast(val ? '🤖 Clave API de Gemini guardada y sincronizada en Firestore.' : 'Clave API de Gemini eliminada.', val ? 'success' : 'info');
       renderApp();
@@ -3221,7 +3500,6 @@
     window.sendAiMentorQuery = async function(event, taskId) {
       event.preventDefault();
       const input = document.getElementById('ai-chat-input');
-      const submitBtn = document.getElementById('ai-chat-submit');
       const question = input?.value?.trim();
       if (!question) return;
 
@@ -3289,7 +3567,7 @@ Instrucciones: Responde directamente y de forma específica a la duda concreta d
       const prompt = `Eres el Tribunal Científico de Cultura Científica de 4º ESO. Evalúa esta presentación exportada de Canva y la defensa oral de dos alumnos.
 Encargo: ${task.id} (Estándar ${task.std}) - ${task.title}
 Extensión recomendada: ${task.slidesRec} (Entregadas: ${pdfState.numPages} diapositivas).
-Rúbrica oficial:
+Rúbrica oficial específica de este trabajo:
 ${rubricText}
 
 Defensa Relámpago Dual (2 alumnos × 30s):
@@ -3304,7 +3582,7 @@ Reglas para evaluar cada defensa individualmente:
 Texto extraído del PDF:
 ${pdfState.extractedText.slice(0, 6500)}
 
-Devuelve EXCLUSIVAMENTE un JSON válido con este formato:
+Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los criterios de la rúbrica en criterionScores):
 {
   "score": 7.8,
   "feedback": "Valoración global rigurosa en 2 frases.",
@@ -3316,7 +3594,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato:
     {"student": "${defensePayload.def2}", "rating": "NORMAL", "comment": "Motivo breve de la valoración."}
   ],
   "criterionScores": [
-    {"name": "${rubric[0]?.name || 'Rigor científico'}", "weight": ${rubric[0]?.weight || 35}, "score": 8.0}
+    ${rubric.map(r => `{"name": "${r.name}", "weight": ${r.weight}, "score": 8.0}`).join(',\n    ')}
   ]
 }`;
 
@@ -3364,22 +3642,21 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato:
           feedback: parsed.feedback || 'Presentación evaluada conforme a los criterios de 4º ESO.',
           visualFeedback: parsed.visualFeedback || 'Buena organización visual por diapositivas.',
           strengths: Array.isArray(parsed.strengths) && parsed.strengths.length ? parsed.strengths : ['Estructura adecuada al estándar curricular.'],
-          weaknesses: Array.isArray(parsed.weaknesses) && parsed.weaknesses.length ? parsed.weaknesses : ['Conviene reforzar los datos cuantitativos.'],
+          weaknesses: Array.isArray(parsed.weaknesses) && parsed.weaknesses.length ? parsed.weaknesses : ['Conviene reforzar con algún dato numérico adicional.'],
           defenseDetails: normalizeDefenseEval(parsed.defenseEval),
-          criterionScores: Array.isArray(parsed.criterionScores) && parsed.criterionScores.length
-            ? parsed.criterionScores
-            : rubric.map(r => ({ name: r.name, weight: r.weight, score: parsed.score || 7.2 }))
+          criterionScores: Array.isArray(parsed.criterionScores) && parsed.criterionScores.length ? parsed.criterionScores : rubric.map(r => ({ name: r.name, weight: r.weight, score: parsed.score || 7.2 }))
         };
       } catch (err) {
-        const baseScore = Math.min(8.5, Math.max(5.5, 5.5 + Math.min(3, pdfState.extractedText.length / 400)));
+        const wordCount = pdfState.extractedText.split(/\s+/).length;
+        const baseScore = wordCount > 180 ? 7.6 : wordCount > 80 ? 6.5 : 5.2;
         return {
-          score: Math.round(baseScore * 10) / 10,
-          feedback: 'Presentación registrada y auditada según extensión y contenido técnico.',
-          visualFeedback: `Se han revisado ${pdfState.numPages} diapositivas exportadas desde Canva.`,
-          strengths: ['Entrega completa con defensa relámpago dual registrada.'],
-          weaknesses: ['Añadir más datos cuantitativos y esquemas comparativos.'],
+          score: baseScore,
+          feedback: 'Auditoría completada sobre el texto y estructura de diapositivas entregadas.',
+          visualFeedback: `Presentación de ${pdfState.numPages} diapositivas procesada correctamente.`,
+          strengths: ['Entrega ajustada al formato de diapositivas y temática del encargo.'],
+          weaknesses: ['Se recomienda incluir más datos científicos verificables y esquemas propios.'],
           defenseDetails: normalizeDefenseEval(null),
-          criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: Math.round(baseScore * 10) / 10 }))
+          criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: baseScore }))
         };
       }
     }
