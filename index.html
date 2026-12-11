@@ -172,7 +172,7 @@
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
 
-    const APP_BUILD_VERSION = 'v4.2 · Anulación 0,0';
+    const APP_BUILD_VERSION = 'v4.3 · Auditoría IA & Defensa';
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'ecoconsultora-sj-4eso-v2';
     const firebaseClientKey = ["AIza", "SyD9h6LF5c", "SEv4PubK7wmi", "bJwLoEVc5LDFs"].join("");
     const firebaseConfig = {
@@ -1993,6 +1993,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         bonus,
         annulledByAuthorship: Boolean(evalResult.annulledByAuthorship),
         annulmentReason: evalResult.annulmentReason || '',
+        aiGeneratedPenalty: Boolean(evalResult.aiGeneratedPenalty),
         offTopic: Boolean(evalResult.offTopic),
         plagiarismRisk: maxPlagiarism,
         plagiarismSource: copiedFromTeam,
@@ -2033,6 +2034,12 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
               <div class="font-extrabold text-sm">⛔ ENTREGA ANULADA AUTOMÁTICAMENTE (0,0 PUNTOS)</div>
               <p>${subObj.annulmentReason}</p>
               <p class="text-[11px] font-semibold">Para que el trabajo sea evaluado, debéis añadir una última diapositiva titulada <strong>"Anexo de Autoría y Uso de IA"</strong> con vuestro diario de prompts o declaración de autoría propia y volver a enviarlo.</p>
+            </div>
+          ` : ''}
+
+          ${subObj.aiGeneratedPenalty ? `
+            <div class="mb-4 p-3.5 rounded-xl bg-rose-100 border-2 border-rose-500 text-xs text-rose-950">
+              <strong>🤖 Penalización por Generación Íntegra con IA (Nota &lt; 2,5 / 10):</strong> Se ha detectado que el contenido está redactado automáticamente por IA sin reelaboración real del equipo.
             </div>
           ` : ''}
 
@@ -3423,6 +3430,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                       <span class="font-bold text-slate-900 text-sm">${s.teamName}</span>
                       <span class="text-xs text-slate-500">· ${task.title}</span>
                       ${s.annulledByAuthorship ? `<span class="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold">⛔ Anulado (Sin Anexo IA)</span>` : ''}
+                      ${s.aiGeneratedPenalty ? `<span class="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold">🤖 Hecho con IA (&lt;2,5)</span>` : ''}
                       ${s.plagiarismRisk >= 65 ? `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-extrabold">🚨 Similitud ${s.plagiarismRisk}% (${s.plagiarismSource})</span>` : ''}
                     </div>
                     <div class="flex items-center gap-2">
@@ -4208,7 +4216,50 @@ Instrucciones: Responde directamente y de forma específica a la duda concreta d
 
     async function callGeminiStructuredEval(task, rubric, pdfState, defensePayload) {
       const rubricText = rubric.map(r => `- ${r.name} (${r.weight}%): ${r.desc}`).join('\n');
-      const prompt = `Eres el Tribunal Científico de Cultura Científica de 4º ESO. Evalúa con rigor esta presentación exportada de Canva y la defensa oral de dos alumnos.
+
+      // Comprobación previa determinista de la última diapositiva ("Anexo de Autoría y Uso de IA")
+      const normFullText = (pdfState.extractedText || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const slidesArray = normFullText.split(/\[diapositiva\s+\d+\]/i).map(s => s.trim()).filter(Boolean);
+      const lastSlideRaw = slidesArray.length > 0 ? slidesArray[slidesArray.length - 1] : normFullText;
+      const hasLastSlideTitle = /(anexo de autoria|diario de prompts|uso de ia|declaracion de autoria)/.test(lastSlideRaw);
+      const hasLastSlideContent = /(prompt|herramienta|canva|chatgpt|gemini|copilot|claude|perplexity|no hemos usado|no se ha usado|sin ayuda de ia|sin uso de ia|autoria propia|100% propio|elaboracion propia)/.test(lastSlideRaw);
+
+      // Si el texto del PDF tiene contenido legible pero falta la diapositiva final de Anexo de Autoría, se anula directamente con 0,0
+      const hasReadablePdfText = normFullText.replace(/\[diapositiva\s+\d+\]/gi, '').trim().length >= 30;
+      if (hasReadablePdfText && (!hasLastSlideTitle || !hasLastSlideContent)) {
+        const missingReason = !hasLastSlideTitle
+          ? `Falta la última diapositiva obligatoria titulada "Anexo de Autoría y Uso de IA" (diapositiva ${pdfState.numPages} de ${pdfState.numPages}).`
+          : 'La diapositiva final de "Anexo de Autoría y Uso de IA" está incompleta: debe indicar expresamente que no se usó IA o detallar herramientas, prompts y modificaciones.';
+        const emptyDefense = [
+          { student: defensePayload.def1, question: defensePayload.q1, answer: defensePayload.ans1 },
+          { student: defensePayload.def2, question: defensePayload.q2, answer: defensePayload.ans2 }
+        ].map(def => {
+          const isBlank = !def.answer || def.answer.trim().length < 12;
+          return {
+            student: def.student,
+            question: def.question,
+            answer: def.answer,
+            rating: isBlank ? 'INCORRECTA' : 'NORMAL',
+            pctChange: isBlank ? -5 : 0,
+            comment: isBlank ? 'Sin respuesta válida en los 30s (-5%).' : 'Defensa registrada, pero trabajo anulado (0,0).'
+          };
+        });
+        return {
+          annulledByAuthorship: true,
+          annulmentReason: missingReason,
+          aiGeneratedPenalty: false,
+          offTopic: false,
+          score: 0.0,
+          feedback: `TRABAJO ANULADO (0,0): ${missingReason}`,
+          visualFeedback: `Se han procesado ${pdfState.numPages} diapositivas, pero falta el Anexo de Autoría obligatorio en la última diapositiva.`,
+          strengths: ['Entrega recibida en formato PDF, pendiente de añadir el Anexo de Autoría en la última diapositiva.'],
+          weaknesses: [missingReason, 'Añade la última diapositiva titulada "Anexo de Autoría y Uso de IA" con tu diario de prompts o declaración de autoría propia y vuelve a enviarlo.'],
+          defenseDetails: emptyDefense,
+          criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: 0.0 }))
+        };
+      }
+
+      const prompt = `Eres el Tribunal Científico de Cultura Científica de 4º ESO. Evalúa con máximo rigor esta presentación exportada de Canva y la defensa oral de dos alumnos.
 
 ENCARGO SOLICITADO (OBLIGATORIO):
 - Código y Estándar: ${task.id} (Estándar ${task.std})
@@ -4224,21 +4275,26 @@ REGLA 1 — AUDITORÍA OBLIGATORIA DEL "ANEXO DE AUTORÍA Y USO DE IA" (CAUSA DE
    a) Que NO se ha usado IA generativa (declaración de autoría propia), O BIEN
    b) Qué herramientas de IA se usaron, qué prompts exactos se introdujeron y qué contenido modificaron/verificaron los alumnos.
 2. Si FALTA esta última diapositiva de Anexo de Autoría, o está vacía/incompleta sin declarar ni prompts ni autoría propia, marca "annulledByAuthorship": true, explica el motivo en "annulmentReason", y fija "score": 0.0 y todos los criterios a 0.0.
-3. Asimismo, si declaran "NO haber usado IA" pero el texto muestra patrones evidentes de generación automática genérica de Canva/ChatGPT sin datos concretos ni respaldo en la defensa oral, marca "annulledByAuthorship": true con "score": 0.0 por fraude académico.
 
-REGLA 2 — PERTINENCIA TEMÁTICA ESTRICTA (CRÍTICA):
-1. Si supera la auditoría de autoría, verifica si el PDF entregado trata DIRECTAMENTE sobre el encargo "${task.id}: ${task.title}".
-2. Si el alumno ha subido un trabajo correspondiente a OTRO tema del temario (por ejemplo, explicar las fuentes de energía renovables cuando se pide economía circular/3R/suelos, o viceversa) o un tema ajeno, marca "offTopic": true, puntúa con 0.0 a 2.5 los criterios no abordados y fija la nota global "score" entre 0.5 y 2.5 máximo. Nunca apruebes un trabajo por ser bonito si no responde al encargo pedido.
+REGLA 2 — DETECCIÓN DE TRABAJOS GENERADOS ÍNTEGRAMENTE CON IA (TOPE MÁXIMO < 2,5 PUNTOS):
+1. Analiza minuciosamente si el texto de las diapositivas está redactado íntegramente por una IA (ChatGPT, Gemini, Canva Magic Write, Copilot, Gamma, etc.) sin elaboración real del alumno:
+   - Estructura formuláica típica de LLM (introducción genérica, listas simétricas con negritas sistemáticas tipo "**Concepto:** explicación enciclopédica", conectores artificiales como "en conclusión", "cabe destacar", "es fundamental señalar", "impacto multifacético", ausencia de datos reales concretos o vocabulario propio de 4º ESO).
+   - Declaración en el Anexo de Autoría de haber generado todo el contenido con IA, o contradicción entre un texto muy técnico/enciclopédico y una defensa oral pobre, vacía o incapaz de explicar lo que pone en sus propias diapositivas.
+2. Si detectas que el trabajo está hecho íntegramente o casi íntegramente con IA sin reelaboración real del alumnado, marca "aiGeneratedPenalty": true, explica las evidencias concretas en "feedback" y "weaknesses", y fija obligatoriamente la nota global "score" ESTRICTAMENTE POR DEBAJO DE 2,5 (entre 0.5 y 2.4 puntos como máximo, y todos los criterios <= 2.4).
+
+REGLA 3 — PERTINENCIA TEMÁTICA ESTRICTA:
+1. Verifica si el PDF entregado trata DIRECTAMENTE sobre el encargo "${task.id}: ${task.title}".
+2. Si el alumno ha subido un trabajo correspondiente a OTRO tema del temario o un tema ajeno, marca "offTopic": true, puntúa con 0.0 a 2.4 los criterios no abordados y fija la nota global "score" entre 0.5 y 2.4 máximo.
 3. Si trata parcialmente el tema pero omite la mayoría de los apartados de la rúbrica, suspende proporcionalmente (entre 2.5 y 4.5).
 
 Defensa Relámpago Dual (2 alumnos × 30s):
 - Defensor 1 (${defensePayload.def1}): Pregunta: "${defensePayload.q1}" | Respuesta: "${defensePayload.ans1 || '(Sin respuesta)'}"
 - Defensor 2 (${defensePayload.def2}): Pregunta: "${defensePayload.q2}" | Respuesta: "${defensePayload.ans2 || '(Sin respuesta)'}"
 
-Reglas para evaluar cada defensa individualmente:
+Reglas ESTRICTAS para evaluar cada defensa individualmente:
 - "CORRECTA" (+5%): explica con rigor científico y coherencia con el PDF del equipo.
-- "NORMAL" (0%): respuesta básica, parcial o aceptable sin errores graves.
-- "INCORRECTA" (-5%): respuesta vacía, incoherente, errónea científicamente o contradice el trabajo.
+- "NORMAL" (0%): respuesta básica o parcial que SÍ responde a la pregunta sin errores graves.
+- "INCORRECTA" (-5%): respuesta vacía ("(Sin respuesta)"), "no sé", evasiva, incoherente, errónea científicamente o que contradice el trabajo. Si un alumno NO contesta, DEBE calificarse siempre como "INCORRECTA" (-5%).
 
 Texto extraído del PDF:
 ${pdfState.extractedText.slice(0, 6500)}
@@ -4247,15 +4303,16 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
 {
   "annulledByAuthorship": false,
   "annulmentReason": "",
+  "aiGeneratedPenalty": false,
   "offTopic": false,
   "score": 7.8,
-  "feedback": "Valoración global rigurosa en 2 frases indicando claramente si responde al encargo.",
+  "feedback": "Valoración global rigurosa en 2 frases indicando claramente si responde al encargo y si hay indicios de generación íntegra con IA.",
   "visualFeedback": "Comentario sobre diseño, síntesis y limpieza visual de las diapositivas en 1 frase.",
   "strengths": ["Acierto 1", "Acierto 2"],
   "weaknesses": ["Punto de mejora 1"],
   "defenseEval": [
     {"student": "${defensePayload.def1}", "rating": "CORRECTA", "comment": "Motivo breve de la valoración."},
-    {"student": "${defensePayload.def2}", "rating": "NORMAL", "comment": "Motivo breve de la valoración."}
+    {"student": "${defensePayload.def2}", "rating": "INCORRECTA", "comment": "Motivo breve de la valoración."}
   ],
   "criterionScores": [
     ${rubric.map(r => `{"name": "${r.name}", "weight": ${r.weight}, "score": 8.0}`).join(',\n    ')}
@@ -4267,6 +4324,13 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
         parts.push({ inlineData: { mimeType: 'image/jpeg', data: b64 } });
       });
 
+      const isNoAnswerDefense = (ans) => {
+        const clean = (ans || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (clean.length < 12) return true;
+        if (/^(no se|no lo se|ni idea|paso|nada|sin respuesta|no contesta|ns\/nc|n\/a|-|\.+)$/.test(clean)) return true;
+        return false;
+      };
+
       const normalizeDefenseEval = (rawList) => {
         const defaults = [
           { student: defensePayload.def1, question: defensePayload.q1, answer: defensePayload.ans1 },
@@ -4274,16 +4338,19 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
         ];
         return defaults.map((def, i) => {
           const item = Array.isArray(rawList) ? rawList[i] : null;
-          let rating = (item?.rating || '').toUpperCase().trim();
+          const unanswered = isNoAnswerDefense(def.answer);
+          let rating = unanswered ? 'INCORRECTA' : (item?.rating || '').toUpperCase().trim();
           if (!['CORRECTA', 'NORMAL', 'INCORRECTA'].includes(rating)) {
-            rating = !def.answer || def.answer.length < 12 ? 'INCORRECTA' : 'NORMAL';
+            rating = unanswered ? 'INCORRECTA' : 'NORMAL';
           }
           const pctChange = rating === 'CORRECTA' ? 5 : rating === 'INCORRECTA' ? -5 : 0;
-          const comment = item?.comment || (rating === 'CORRECTA'
-            ? 'Respuesta sólida y coherente con la presentación (+5%).'
-            : rating === 'INCORRECTA'
-              ? 'Respuesta insuficiente o imprecisa (-5%).'
-              : 'Respuesta aceptable acorde al contenido (0%).');
+          const comment = unanswered
+            ? 'No se respondió a la pregunta en el tiempo asignado (-5%).'
+            : (item?.comment || (rating === 'CORRECTA'
+              ? 'Respuesta sólida y coherente con la presentación (+5%).'
+              : rating === 'INCORRECTA'
+                ? 'Respuesta errónea o imprecisa (-5%).'
+                : 'Respuesta aceptable acorde al contenido (0%).'));
           return {
             student: def.student,
             question: def.question,
@@ -4295,39 +4362,66 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
         });
       };
 
+      // Heurística local complementaria de detección de texto generado íntegramente por IA
+      const detectFullAiPattern = (text) => {
+        const clean = (text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const aiMarkers = [
+          'en conclusion,', 'cabe destacar que', 'es fundamental senalar', 'desempena un papel crucial',
+          'impacto multifacetico', 'abordar este desafio', 'en resumen,', 'a continuacion, se presentan',
+          'es importante tener en cuenta', 'de vital importancia', 'mitigar los efectos', 'fomentar la adopcion',
+          'paradigma energetico', 'transicion hacia un futuro mas sostenible', 'en ultima instancia,'
+        ];
+        const hits = aiMarkers.filter(m => clean.includes(m)).length;
+        const bulletColonCount = (text.match(/(?:^|\n|\s)[•\-*]\s*[A-ZÁÉÍÓÚÑ][^:\n]{3,40}:/g) || []).length;
+        return hits >= 3 || (hits >= 2 && bulletColonCount >= 4);
+      };
+
       try {
         const data = await fetchGeminiWithModelFallback({
           contents: [{ role: 'user', parts }],
-          generationConfig: { responseMimeType: "application/json", temperature: 0.25 }
+          generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
         });
         const parsed = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
         const isAnnulled = Boolean(parsed.annulledByAuthorship);
         const annulReason = (parsed.annulmentReason || '').trim() || 'Falta la diapositiva final obligatoria de "Anexo de Autoría y Uso de IA" (Diario de Prompts) o se ha detectado uso de IA sin declarar.';
+        const heuristicAi = detectFullAiPattern(pdfState.extractedText || '');
+        const isAiGenerated = !isAnnulled && (Boolean(parsed.aiGeneratedPenalty) || heuristicAi);
         const isOffTopic = !isAnnulled && Boolean(parsed.offTopic);
+
         let finalScore = isAnnulled ? 0.0 : (typeof parsed.score === 'number' ? parsed.score : 6.0);
-        if (isOffTopic && finalScore > 2.5) {
+        if (isAiGenerated && finalScore >= 2.5) {
+          finalScore = Math.min(2.2, Math.max(0.8, Math.round((finalScore * 0.25) * 10) / 10));
+        }
+        if (isOffTopic && finalScore >= 2.5) {
           finalScore = 2.0;
         }
+        finalScore = Math.round(finalScore * 10) / 10;
+
         const critScores = Array.isArray(parsed.criterionScores) && parsed.criterionScores.length
           ? parsed.criterionScores.map(c => {
               const cVal = (c.score !== undefined && c.score !== null && !Number.isNaN(Number(c.score))) ? Number(c.score) : finalScore;
               return {
                 ...c,
-                score: isAnnulled ? 0.0 : (isOffTopic ? Math.min(2.5, cVal) : cVal)
+                score: isAnnulled ? 0.0 : ((isAiGenerated || isOffTopic) ? Math.min(2.4, cVal) : cVal)
               };
             })
           : rubric.map(r => ({ name: r.name, weight: r.weight, score: isAnnulled ? 0.0 : finalScore }));
 
+        const aiPenaltyNotice = '⚠️ Detección de Generación Íntegra con IA (Tope < 2,5 pts): El texto presenta patrones propios de redacción automática por IA sin reelaboración real del equipo.';
+
         return {
           annulledByAuthorship: isAnnulled,
           annulmentReason: isAnnulled ? annulReason : '',
+          aiGeneratedPenalty: isAiGenerated,
           offTopic: isOffTopic,
           score: finalScore,
           feedback: isAnnulled
             ? `TRABAJO ANULADO (0,0): ${annulReason}`
-            : (parsed.feedback || (isOffTopic
-              ? `El PDF entregado no trata sobre el encargo ${task.id} (${task.title}).`
-              : 'Presentación evaluada conforme a los criterios de 4º ESO.')),
+            : isAiGenerated
+              ? `${aiPenaltyNotice} ${parsed.feedback || ''}`.trim()
+              : (parsed.feedback || (isOffTopic
+                ? `El PDF entregado no trata sobre el encargo ${task.id} (${task.title}).`
+                : 'Presentación evaluada conforme a los criterios de 4º ESO.')),
           visualFeedback: parsed.visualFeedback || 'Buena organización visual por diapositivas.',
           strengths: isAnnulled
             ? ['Entrega recibida en formato PDF, pendiente de incluir el Anexo de Autoría obligatorio.']
@@ -4336,23 +4430,22 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
               : [isOffTopic ? 'Presentación visual ordenada, pero temática incorrecta.' : 'Estructura adecuada al estándar curricular.']),
           weaknesses: isAnnulled
             ? [annulReason, 'Añade la última diapositiva titulada "Anexo de Autoría y Uso de IA" con vuestros prompts o declaración de autoría y vuelve a presentar.']
-            : (Array.isArray(parsed.weaknesses) && parsed.weaknesses.length
-              ? parsed.weaknesses
-              : [isOffTopic ? `No desarrolla los contenidos propios de "${task.title}".` : 'Conviene reforzar con algún dato numérico adicional.']),
+            : [
+                ...(isAiGenerated ? [aiPenaltyNotice] : []),
+                ...(Array.isArray(parsed.weaknesses) && parsed.weaknesses.length
+                  ? parsed.weaknesses
+                  : [isOffTopic ? `No desarrolla los contenidos propios de "${task.title}".` : 'Conviene reforzar con algún dato numérico adicional.'])
+              ],
           defenseDetails: normalizeDefenseEval(parsed.defenseEval),
           criterionScores: critScores
         };
       } catch (err) {
-        const normText = (pdfState.extractedText || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        const slidesSplit = normText.split(/\[diapositiva\s+\d+\]/i).map(s => s.trim()).filter(Boolean);
-        const lastSlideText = slidesSplit.length > 0 ? slidesSplit[slidesSplit.length - 1] : normText;
-        const hasAuthorshipTitle = /(anexo de autoria|diario de prompts|uso de ia|declaracion de autoria)/.test(lastSlideText);
-        const hasAuthorshipDetail = /(prompt|herramienta|canva|chatgpt|gemini|no hemos usado|sin ayuda de ia|sin uso de ia|autoria propia|100% propio)/.test(lastSlideText);
-        if (!hasAuthorshipTitle || !hasAuthorshipDetail) {
+        if (!hasLastSlideTitle || !hasLastSlideContent) {
           const reason = 'No se ha encontrado la última diapositiva obligatoria titulada "Anexo de Autoría y Uso de IA" con la declaración de autoría o el diario de prompts.';
           return {
             annulledByAuthorship: true,
             annulmentReason: reason,
+            aiGeneratedPenalty: false,
             offTopic: false,
             score: 0.0,
             feedback: `TRABAJO ANULADO (0,0): ${reason}`,
@@ -4363,15 +4456,38 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
             criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: 0.0 }))
           };
         }
-        const wordCount = normText.split(/\s+/).filter(Boolean).length;
+
+        const isAiGenerated = detectFullAiPattern(pdfState.extractedText || '');
+        if (isAiGenerated) {
+          const aiScore = 1.8;
+          const aiMsg = '⚠️ Detección de Generación Íntegra con IA (Nota < 2,5 pts): Se detectan múltiples fórmulas genéricas de redacción automática sin elaboración personal.';
+          return {
+            annulledByAuthorship: false,
+            annulmentReason: '',
+            aiGeneratedPenalty: true,
+            offTopic: false,
+            score: aiScore,
+            feedback: aiMsg,
+            visualFeedback: `Presentación de ${pdfState.numPages} diapositivas penalizada por redacción automática con IA.`,
+            strengths: ['Incluye el Anexo de Autoría en la última diapositiva.'],
+            weaknesses: [aiMsg, 'Reelabora los contenidos con tus propias palabras, esquemas y datos concretos de 4º ESO.'],
+            defenseDetails: normalizeDefenseEval(null),
+            criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: aiScore }))
+          };
+        }
+
+        const wordCount = normFullText.split(/\s+/).filter(Boolean).length;
         const keywords = TASK_REQUIRED_KEYWORDS[task.id] || [];
-        const matchedKeywords = keywords.filter(kw => normText.includes(kw));
+        const matchedKeywords = keywords.filter(kw => normFullText.includes(kw));
         const matchRatio = keywords.length > 0 ? matchedKeywords.length / keywords.length : 0.5;
         const isOffTopic = keywords.length > 0 && (matchedKeywords.length < 2 || matchRatio < 0.22);
 
         if (isOffTopic) {
           const lowScore = matchedKeywords.length === 1 ? 2.0 : 1.2;
           return {
+            annulledByAuthorship: false,
+            annulmentReason: '',
+            aiGeneratedPenalty: false,
             offTopic: true,
             score: lowScore,
             feedback: `Trabajo fuera de tema: el PDF apenas contiene conceptos clave del encargo ${task.id} (${task.title}).`,
@@ -4388,6 +4504,9 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
 
         const baseScore = Math.min(8.5, Math.max(5.0, Math.round((4.5 + matchRatio * 3.5 + (wordCount > 150 ? 0.6 : 0)) * 10) / 10));
         return {
+          annulledByAuthorship: false,
+          annulmentReason: '',
+          aiGeneratedPenalty: false,
           offTopic: false,
           score: baseScore,
           feedback: `Auditoría temática completada (${matchedKeywords.length}/${keywords.length} conceptos clave detectados para ${task.id}).`,
