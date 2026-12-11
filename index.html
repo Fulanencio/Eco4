@@ -172,7 +172,7 @@
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
 
-    const APP_BUILD_VERSION = 'v3.9 · 11/12/2026';
+    const APP_BUILD_VERSION = 'v4.0 · 11/12/2026';
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'ecoconsultora-sj-4eso-v2';
     const firebaseClientKey = ["AIza", "SyD9h6LF5c", "SEv4PubK7wmi", "bJwLoEVc5LDFs"].join("");
     const firebaseConfig = {
@@ -292,6 +292,7 @@
       activeTaskWorkspace: null,
       selectedMySubId: null,
       rubricFilterLevel: 'ALL',
+      auditsSortBy: 'TIME_DESC',
       chatHistory: {},
       aiQueriesUsed: {},
       uploadedPdfState: {},
@@ -3297,22 +3298,90 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
     };
 
     // PANEL PROFESOR: PDFs ENTREGADOS
+    window.setAuditsSortBy = function(sortMode) {
+      window.appState.auditsSortBy = sortMode;
+      renderApp();
+    };
+
     function renderTeacherAuditsView() {
-      const subs = [...window.appState.submissions].reverse();
+      const sortBy = window.appState.auditsSortBy || 'TIME_DESC';
+      const indexedSubs = window.appState.submissions.map((s, idx) => ({ ...s, _origIdx: idx }));
+
+      const sortedSubs = [...indexedSubs].sort((a, b) => {
+        if (sortBy === 'TIME_ASC') {
+          return a._origIdx - b._origIdx;
+        }
+        if (sortBy === 'SCORE_DESC') {
+          const diff = (Number(b.score) || 0) - (Number(a.score) || 0);
+          return diff !== 0 ? diff : b._origIdx - a._origIdx;
+        }
+        if (sortBy === 'SCORE_ASC') {
+          const diff = (Number(a.score) || 0) - (Number(b.score) || 0);
+          return diff !== 0 ? diff : b._origIdx - a._origIdx;
+        }
+        if (sortBy === 'TEAM_ASC') {
+          const teamCmp = (a.teamName || '').localeCompare(b.teamName || '', 'es', { sensitivity: 'base' });
+          if (teamCmp !== 0) return teamCmp;
+          const taskCmp = (a.taskId || '').localeCompare(b.taskId || '', 'es', { numeric: true });
+          return taskCmp !== 0 ? taskCmp : b._origIdx - a._origIdx;
+        }
+        if (sortBy === 'TASK_ASC') {
+          const taskCmp = (a.taskId || '').localeCompare(b.taskId || '', 'es', { numeric: true });
+          if (taskCmp !== 0) return taskCmp;
+          return (Number(b.score) || 0) - (Number(a.score) || 0);
+        }
+        // TIME_DESC (por defecto: más recientes primero)
+        return b._origIdx - a._origIdx;
+      });
+
+      const sortOptions = [
+        { id: 'TIME_DESC', label: '🕒 Más recientes primero' },
+        { id: 'TIME_ASC', label: '🕒 Más antiguos primero' },
+        { id: 'SCORE_DESC', label: '📈 Nota: Mayor a menor' },
+        { id: 'SCORE_ASC', label: '📉 Nota: Menor a mayor' },
+        { id: 'TEAM_ASC', label: '👥 Por equipo (A–Z)' },
+        { id: 'TASK_ASC', label: '🏷️ Por encargo (1a–9a)' }
+      ];
+
       return `
-        <div class="mb-6 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
-          <h1 class="text-xl font-bold text-slate-900">Inspección de Presentaciones PDF Entregadas (${subs.length})</h1>
-          <p class="text-sm text-slate-500">Vista exclusiva del profesor: revisa los PDFs, la evaluación de los defensores (±5%), alertas de similitud y edita manualmente cualquier nota.</p>
+        <div class="mb-6 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h1 class="text-xl font-bold text-slate-900">Inspección de Presentaciones PDF Entregadas (${sortedSubs.length})</h1>
+            <p class="text-sm text-slate-500">Vista exclusiva del profesor: revisa los PDFs, la evaluación de los defensores (±5%), alertas de similitud y edita manualmente cualquier nota.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+            <span class="text-[11px] uppercase tracking-wider text-slate-400 mr-1">Ordenar:</span>
+            ${sortOptions.map(opt => `
+              <button type="button" onclick="setAuditsSortBy('${opt.id}')"
+                class="px-3 py-1.5 rounded-xl border transition ${sortBy === opt.id
+                  ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'}">
+                ${opt.label}
+              </button>
+            `).join('')}
+          </div>
         </div>
 
-        ${subs.length === 0 ? `
+        ${sortedSubs.length === 0 ? `
           <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">No hay trabajos entregados todavía.</div>
         ` : `
           <div class="space-y-4">
-            ${subs.map(s => {
+            ${sortedSubs.map((s, idx) => {
+              const prevSub = idx > 0 ? sortedSubs[idx - 1] : null;
+              const showTeamHeader = sortBy === 'TEAM_ASC' && (!prevSub || prevSub.teamCode !== s.teamCode);
+              const teamTotalSubs = sortBy === 'TEAM_ASC' ? sortedSubs.filter(x => x.teamCode === s.teamCode).length : 0;
               const task = window.TASKS_CATALOG.find(t => t.id === s.taskId) || { title: s.taskId };
               const defPct = s.defenseBonusPct ?? 0;
               return `
+                ${showTeamHeader ? `
+                  <div class="pt-2 pb-1 px-1 flex items-center justify-between border-b-2 border-slate-300">
+                    <div class="flex items-center gap-2">
+                      <span class="text-sm font-extrabold text-slate-900">🏢 ${s.teamName}</span>
+                      <span class="font-mono-num text-[11px] px-2 py-0.5 rounded-md bg-slate-200 text-slate-700 font-bold">${s.teamCode}</span>
+                    </div>
+                    <span class="text-xs font-bold text-slate-500">${teamTotalSubs} entrega${teamTotalSubs === 1 ? '' : 's'}</span>
+                  </div>
+                ` : ''}
                 <div class="bg-white rounded-2xl border ${s.plagiarismRisk >= 65 ? 'border-rose-300' : 'border-slate-200'} p-5 shadow-sm">
                   <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <div class="flex flex-wrap items-center gap-2">
