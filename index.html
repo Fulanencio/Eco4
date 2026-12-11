@@ -172,7 +172,7 @@
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
 
-    const APP_BUILD_VERSION = 'v4.1 · Anexo Autoría IA';
+    const APP_BUILD_VERSION = 'v4.2 · Anulación 0,0';
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'ecoconsultora-sj-4eso-v2';
     const firebaseClientKey = ["AIza", "SyD9h6LF5c", "SEv4PubK7wmi", "bJwLoEVc5LDFs"].join("");
     const firebaseConfig = {
@@ -1940,22 +1940,26 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       const rubric = getTaskRubric(task.id);
       const evalResult = await callGeminiStructuredEval(task, rubric, pdfState, defensePayload);
 
-      let score = Math.min(10, Math.max(0, Number(evalResult.score || 7.0)));
-      if (maxPlagiarism >= 75) {
+      const isAnnulled = Boolean(evalResult.annulledByAuthorship);
+      const rawScore = (evalResult.score !== undefined && evalResult.score !== null && !Number.isNaN(Number(evalResult.score)))
+        ? Number(evalResult.score)
+        : 7.0;
+      let score = isAnnulled ? 0 : Math.min(10, Math.max(0, rawScore));
+      if (!isAnnulled && maxPlagiarism >= 75) {
         score = Math.max(0, Math.round((score - 2.5) * 10) / 10);
       }
 
-      // Cálculo de impacto económico por defensa (±5% por cada defensor)
+      // Cálculo de impacto económico por defensa (±5% por cada defensor; 0 € si el trabajo está anulado)
       const defenseDetails = evalResult.defenseDetails || [];
       const defenseBonusPct = defenseDetails.reduce((acc, d) => acc + (Number(d.pctChange) || 0), 0);
-      const baseEarned = Math.round(score * effRate);
-      const defenseMoneyDelta = Math.round(baseEarned * (defenseBonusPct / 100));
-      const earned = Math.max(0, baseEarned + defenseMoneyDelta);
+      const baseEarned = isAnnulled ? 0 : Math.round(score * effRate);
+      const defenseMoneyDelta = isAnnulled ? 0 : Math.round(baseEarned * (defenseBonusPct / 100));
+      const earned = isAnnulled ? 0 : Math.max(0, baseEarned + defenseMoneyDelta);
 
       const leaders = getTaskLeaderboard();
       const prevLeader = leaders[task.id];
       let bonus = 0;
-      if (prevLeader && prevLeader.teamCode !== team.code && score > prevLeader.score && score >= 5) {
+      if (!isAnnulled && prevLeader && prevLeader.teamCode !== team.code && score > prevLeader.score && score >= 5) {
         bonus = 1500;
       }
 
@@ -2204,12 +2208,15 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
             <div>
               <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">Desglose de Puntuación</h3>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                ${(activeSub.criterionScores || []).map(c => `
+                ${(activeSub.criterionScores || []).map(c => {
+                  const displayCritScore = activeSub.annulledByAuthorship ? 0 : Number(c.score || 0);
+                  return `
                   <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
                     <span class="font-semibold text-slate-700 pr-2">${c.name} <span class="text-slate-400">(${c.weight}%)</span></span>
-                    <span class="font-mono-num font-bold text-slate-900 shrink-0">${Number(c.score).toFixed(1)}</span>
+                    <span class="font-mono-num font-bold ${activeSub.annulledByAuthorship ? 'text-rose-600' : 'text-slate-900'} shrink-0">${displayCritScore.toFixed(1)}</span>
                   </div>
-                `).join('')}
+                `;
+                }).join('')}
               </div>
             </div>
 
@@ -4302,11 +4309,14 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
           finalScore = 2.0;
         }
         const critScores = Array.isArray(parsed.criterionScores) && parsed.criterionScores.length
-          ? parsed.criterionScores.map(c => ({
-              ...c,
-              score: isAnnulled ? 0.0 : (isOffTopic ? Math.min(2.5, Number(c.score) || 1.5) : (Number(c.score) || finalScore))
-            }))
-          : rubric.map(r => ({ name: r.name, weight: r.weight, score: finalScore }));
+          ? parsed.criterionScores.map(c => {
+              const cVal = (c.score !== undefined && c.score !== null && !Number.isNaN(Number(c.score))) ? Number(c.score) : finalScore;
+              return {
+                ...c,
+                score: isAnnulled ? 0.0 : (isOffTopic ? Math.min(2.5, cVal) : cVal)
+              };
+            })
+          : rubric.map(r => ({ name: r.name, weight: r.weight, score: isAnnulled ? 0.0 : finalScore }));
 
         return {
           annulledByAuthorship: isAnnulled,
