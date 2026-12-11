@@ -2549,8 +2549,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                   ${cfg.configured ? formatCurrency(cfg.cost || 0) : 'Pendiente de auditar'}
                 </p>
               </div>
-              <button type="button" id="btn-audit-save-logo" onclick="saveLogoRegistration()"
-                class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition shadow-sm">
+              <button type="button" id="btn-audit-save-logo" onclick="this.disabled=true; this.textContent='⏳ Auditando...'; Promise.resolve(saveLogoRegistration()).finally(() => { const b = document.getElementById('btn-audit-save-logo'); if (b) { b.disabled = false; b.textContent = '🤖 Auditar con IA y Registrar'; } });"
+                class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold rounded-xl transition shadow-sm">
                 🤖 Auditar con IA y Registrar
               </button>
             </div>
@@ -2566,7 +2566,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
             </div>
 
             <div class="flex-1 overflow-y-auto max-h-80 divide-y divide-slate-100 border border-slate-100 rounded-xl">
-              ${(team.ledger || []).map(item => `
+              ${Array.from(new Map((team.ledger || []).map(x => [x.id || `${x.desc}-${x.amount}-${x.date}`, x])).values()).map(item => ` `
                 <div class="p-3 flex items-center justify-between text-xs hover:bg-slate-50">
                   <div>
                     <p class="font-semibold text-slate-800">${item.desc}</p>
@@ -3242,7 +3242,50 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       renderApp();
     };
 
-    // PANEL PROFESOR: EQUIPOS (CON REINICIO DE DIVIDENDOS), CONFIGURACIÓN API GEMINI Y BOLETÍN
+    // PANEL PROFESOR: EQUIPOS (CON REINICIO DE DIVIDENDOS Y CAJA), CONFIGURACIÓN API GEMINI Y BOLETÍN
+    let isResettingEconomyAdmin = false;
+    async function resetTeamEconomyAdmin(teamCode = null) {
+      if (isResettingEconomyAdmin) return;
+      const INITIAL_CAPITAL = 100000;
+      const msg = teamCode
+        ? `¿Reiniciar la caja de ${teamCode} a ${formatCurrency(INITIAL_CAPITAL)} y borrar su extracto de movimientos?`
+        : `¿Reiniciar la caja de TODOS los equipos a ${formatCurrency(INITIAL_CAPITAL)} y borrar todos los extractos de prueba?`;
+      if (!confirm(msg)) return;
+
+      isResettingEconomyAdmin = true;
+      try {
+        const codes = teamCode ? [teamCode] : Object.keys(window.appState.teams || {});
+        const nowStr = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+
+        for (const code of codes) {
+          const team = window.appState.teams[code];
+          if (!team) continue;
+          const cleanLedger = [{
+            id: `init-${code}-${Date.now()}`,
+            desc: 'Capital inicial corporativo',
+            amount: INITIAL_CAPITAL,
+            date: nowStr
+          }];
+          team.balance = INITIAL_CAPITAL;
+          team.ledger = cleanLedger;
+
+          if (typeof saveTeamToFirestore === 'function') {
+            await saveTeamToFirestore(code);
+          } else if (window.db && window.doc && window.updateDoc) {
+            const ref = window.doc(window.db, 'artifacts', appId, 'public', 'data', 'teams', code);
+            await window.updateDoc(ref, { balance: INITIAL_CAPITAL, ledger: cleanLedger });
+          }
+        }
+        if (typeof renderApp === 'function') renderApp();
+        alert('Saldos y extractos reiniciados a 100.000 € correctamente.');
+      } catch (err) {
+        console.error('Error al resetear economía:', err);
+        alert('Error al resetear: ' + err.message);
+      } finally {
+        isResettingEconomyAdmin = false;
+      }
+    }
+
     function renderTeacherTeamsView() {
       const teams = Object.values(window.appState.teams).sort((a, b) => a.code.localeCompare(b.code));
       const hasApiKey = Boolean((window.appState.geminiApiKey || '').trim());
@@ -3254,11 +3297,16 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
               <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div>
                   <h2 class="text-lg font-bold text-slate-900">Consultoras Registradas (${teams.length})</h2>
-                  <p class="text-xs text-slate-500">Gestiona los grupos, integrantes, tarjetas secretas y reinicio de reparto de dividendos.</p>
+                  <p class="text-xs text-slate-500">Gestiona los grupos, integrantes, tarjetas secretas y reinicio de reparto de dividendos o caja.</p>
                 </div>
-                <button type="button" onclick="openPrintableCardsModal()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">
-                  🖨️ Tarjetas de Acceso
-                </button>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" onclick="resetTeamEconomyAdmin()" class="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition">
+                    💶 Resetear Caja (Todos)
+                  </button>
+                  <button type="button" onclick="openPrintableCardsModal()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">
+                    🖨️ Tarjetas de Acceso
+                  </button>
+                </div>
               </div>
 
               <div class="space-y-2.5 mb-5">
@@ -3277,8 +3325,13 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                         </div>
                         <p class="text-[11px] text-slate-500 mt-1">${t.members} socios: ${t.studentNames || 'Sin nombres'}</p>
                       </div>
-                      <div class="flex items-center gap-1.5">
+                      <div class="flex flex-wrap items-center gap-1.5">
                         <span class="font-mono-num font-bold text-slate-800 mr-1">${formatCurrency(t.balance)}</span>
+                        <button type="button" onclick="resetTeamEconomyAdmin('${t.code}')"
+                          title="Reiniciar saldo a 100.000 € y limpiar extracto de este grupo"
+                          class="px-2.5 py-1 rounded-lg font-bold transition bg-amber-100 hover:bg-amber-200 text-amber-900">
+                          💶 Reset Caja
+                        </button>
                         <button type="button" onclick="resetTeamDividendsAdmin('${t.code}')" ${votedCount === 0 ? 'disabled' : ''}
                           title="Reiniciar votos de reparto de dividendos de este grupo"
                           class="px-2.5 py-1 rounded-lg font-bold transition ${votedCount > 0 ? 'bg-indigo-100 hover:bg-indigo-200 text-indigo-800' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}">
