@@ -2566,7 +2566,10 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
             </div>
 
             <div class="flex-1 overflow-y-auto max-h-80 divide-y divide-slate-100 border border-slate-100 rounded-xl">
-              ${Array.from(new Map((team.ledger || []).map(x => [x.id || `${x.desc}-${x.amount}-${x.date}`, x])).values()).map(item => ` `
+              ${(team.ledger || []).filter((item, idx, arr) => {
+                const key = item.id || (item.desc + '|' + item.amount + '|' + item.date);
+                return arr.findIndex(x => (x.id || (x.desc + '|' + x.amount + '|' + x.date)) === key) === idx;
+              }).map(item => `
                 <div class="p-3 flex items-center justify-between text-xs hover:bg-slate-50">
                   <div>
                     <p class="font-semibold text-slate-800">${item.desc}</p>
