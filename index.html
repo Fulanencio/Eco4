@@ -189,6 +189,30 @@
       return { url, headers };
     }
 
+    async function fetchGeminiWithModelFallback(payload) {
+      const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+      let lastError = 'Clave API no configurada.';
+      for (const modelName of models) {
+        const cfg = buildGeminiFetchConfig(modelName);
+        if (!cfg) throw new Error('Sin clave API configurada');
+        try {
+          const res = await fetch(cfg.url, {
+            method: 'POST',
+            headers: cfg.headers,
+            body: JSON.stringify(payload)
+          });
+          if (res.ok) {
+            return await res.json();
+          }
+          const errData = await res.json().catch(() => ({}));
+          lastError = errData?.error?.message || `Error HTTP ${res.status} (${modelName})`;
+        } catch (e) {
+          lastError = e.message;
+        }
+      }
+      throw new Error(lastError);
+    }
+
     let app, auth, db, currentUser = null;
     let useLocalFallback = false;
 
@@ -283,7 +307,6 @@
       return Array.from({ length: team.members || 4 }, (_, i) => `Socio ${i + 1}`);
     }
 
-    // Cálculo de defensas realizadas por cada alumno (soporta formato simple y dual "Alumno A y Alumno B")
     function getStudentDefenseStats(team) {
       const students = getTeamStudentList(team);
       const counts = {};
@@ -360,9 +383,15 @@
         teamName: 'EcoTormes Consultores',
         defenderName: 'Ana García y Carlos Martín',
         defenders: ['Ana García', 'Carlos Martín'],
+        defenseDetails: [
+          { student: 'Ana García', question: 'Explica la conclusión científica principal de vuestra presentación.', answer: 'Las energías renovables aprovechan recursos inagotables como el sol o el viento sin emitir gases de efecto invernadero.', rating: 'CORRECTA', pctChange: 5, comment: 'Explica con rigor el principio de aprovechamiento y ausencia de GEI.' },
+          { student: 'Carlos Martín', question: '¿Qué dato o ejemplo de vuestras diapositivas respalda mejor vuestro trabajo?', answer: 'La diferencia entre fotovoltaica (efecto fotoeléctrico) y térmica en la diapositiva 2.', rating: 'NORMAL', pctChange: 0, comment: 'Menciona correctamente el contenido de la diapositiva.' }
+        ],
+        defenseBonusPct: 5,
+        defenseMoneyDelta: 164,
         score: 8.2,
         invest: 2000,
-        earned: 3280,
+        earned: 3444,
         bonus: 0,
         plagiarismRisk: 0,
         visualFeedback: 'Equilibrio visual adecuado entre esquemas y bloques cortos de texto.',
@@ -388,6 +417,12 @@
         teamName: 'BioAlba Ingeniería',
         defenderName: 'Elena Ruiz y Pablo Gómez',
         defenders: ['Elena Ruiz', 'Pablo Gómez'],
+        defenseDetails: [
+          { student: 'Elena Ruiz', question: 'Explica la conclusión científica principal de vuestra presentación.', answer: 'Los gases como CO2 y CH4 intensifican el efecto invernadero mientras los CFC destruyen el ozono.', rating: 'NORMAL', pctChange: 0, comment: 'Respuesta adecuada acorde al documento.' },
+          { student: 'Pablo Gómez', question: '¿Qué dato o ejemplo de vuestras diapositivas respalda mejor vuestro trabajo?', answer: 'La lluvia ácida causada por óxidos de azufre y nitrógeno en la diapositiva 4.', rating: 'NORMAL', pctChange: 0, comment: 'Identifica correctamente el mecanismo expuesto.' }
+        ],
+        defenseBonusPct: 0,
+        defenseMoneyDelta: 0,
         score: 7.5,
         invest: 5000,
         earned: 7500,
@@ -489,7 +524,7 @@
         const evalMap = {};
         snap.forEach(d => { evalMap[d.id] = d.data() || {}; });
         window.appState.peerEvaluations = evalMap;
-        if (window.appState.currentRole && window.appState.activeTab === 'dividends') renderApp();
+        if (window.appState.currentRole && (window.appState.activeTab === 'dividends' || window.appState.activeTab === 'teams')) renderApp();
       }, (err) => console.error(err));
 
       onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'protocol_events'), (snap) => {
@@ -622,6 +657,12 @@
           if (!best[s.taskId] || s.score > best[s.taskId].score) best[s.taskId] = s;
         });
       return best;
+    }
+
+    function getTeamGlobalAverage(teamCode) {
+      const subs = Object.values(getTeamBestSubmissions(teamCode));
+      if (subs.length === 0) return null;
+      return subs.reduce((acc, s) => acc + Number(s.score || 0), 0) / subs.length;
     }
 
     function getTaskLeaderboard() {
@@ -877,7 +918,7 @@
               <!-- ENTREGA EN PDF DE CANVA -->
               <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
                 <h2 class="text-base font-bold text-slate-900 mb-1">📤 Entrega de Presentación (PDF exportado de Canva)</h2>
-                <p class="text-xs text-slate-500 mb-4">Exporta vuestra presentación de Canva en formato <strong>PDF Estándar</strong>. El Tribunal analizará tanto el texto como el diseño visual de las diapositivas.</p>
+                <p class="text-xs text-slate-500 mb-4">Exporta vuestra presentación de Canva en formato <strong>PDF Estándar</strong>. El Tribunal analizará tanto el texto como el diseño visual de las diapositivas. En la defensa dual, cada respuesta correcta suma <strong>+5%</strong> de dinero y cada incorrecta resta <strong>-5%</strong>.</p>
 
                 <label for="pdf-upload-input" class="block border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-2xl p-6 text-center cursor-pointer transition bg-slate-50/70">
                   <span class="text-3xl block mb-2">📄</span>
@@ -931,7 +972,7 @@
                     👋 Hola equipo. Podéis hacerme hasta <strong>2 consultas gratuitas</strong> para enfocar este encargo (estructura de diapositivas, conceptos clave o fuentes fiables). A partir de la tercera consulta se cargarán <strong>${formatCurrency(task.aiExtraCost)}</strong> a vuestra cuenta.
                   </div>
                 ` : messages.map(m => `
-                  <div class="p-3 rounded-2xl text-xs leading-relaxed ${m.role === 'user'
+                  <div class="p-3 rounded-2xl text-xs leading-relaxed whitespace-pre-line ${m.role === 'user'
                     ? 'bg-slate-900 text-white ml-8'
                     : 'bg-emerald-50 text-slate-800 border border-emerald-200 mr-6'}">
                     ${m.text}
@@ -1119,7 +1160,7 @@
       }
     };
 
-    // DEFENSA RELÁMPAGO DUAL: 2 ALUMNOS DISTINTOS × 30 SEGUNDOS CON ROTACIÓN OBLIGATORIA
+    // DEFENSA RELÁMPAGO DUAL: 2 ALUMNOS DISTINTOS × 30 SEGUNDOS CON ROTACIÓN OBLIGATORIA E IMPACTO ±5%
     window.startSubmissionProcess = function(taskId) {
       if (window.appState.marketClosed) {
         showToast('🔔 El mercado está cerrado por el profesor.', 'error');
@@ -1147,7 +1188,6 @@
         return;
       }
 
-      // Cupo máximo de defensas permitido en la ronda actual antes de que todos completen su ciclo (1 o 2)
       const currentRoundCap = minCount + 1;
       const eligibleStudents = students.filter(st => counts[st] < currentRoundCap);
 
@@ -1183,7 +1223,6 @@
       const task = window.TASKS_CATALOG.find(t => t.id === session.taskId);
       const { students, counts, minCount } = getStudentDefenseStats(team);
 
-      // Cálculo dinámico de elegibilidad para cada alumno en cada selector
       const isStudentEligible = (stName, simulatedCounts) => {
         const simMin = Math.min(...students.map(s => simulatedCounts[s]));
         return simulatedCounts[stName] <= simMin;
@@ -1222,7 +1261,7 @@
           </div>
 
           <h3 class="text-lg font-bold text-slate-900 mb-1">Verificación Dual de Autoría (${task.id})</h3>
-          <p class="text-[11px] text-slate-500 mb-4">Deben defender <strong>2 socios distintos</strong> (30s cada uno). Nadie puede repetir más de 2 veces hasta que todo el equipo haya defendido 2 veces.</p>
+          <p class="text-[11px] text-slate-500 mb-4">Cada respuesta rigurosa aporta <strong>+5%</strong> extra de facturación, una normal <strong>0%</strong> y una incorrecta o vacía resta <strong>-5%</strong>.</p>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
             <div>
@@ -1317,7 +1356,7 @@
 
       if (sel1) session.defender1 = sel1.value;
       if (sel2) session.defender2 = sel2.value;
-      session.answer1 = ans1?.value?.trim() || 'Defensa 1 completada en tiempo.';
+      session.answer1 = ans1?.value?.trim() || '';
       session.step = 2;
 
       if (!session.defender1 || !session.defender2 || session.defender1 === session.defender2) {
@@ -1392,11 +1431,14 @@
       const session = window.appState.pendingDefenseSession || {};
       const def1 = session.defender1 || 'Socio 1';
       const def2 = session.defender2 || 'Socio 2';
-      const ans1 = session.answer1 || 'Defensa 1 completada.';
-      const ans2 = document.getElementById('defense-answer-2')?.value?.trim() || 'Defensa 2 completada en tiempo.';
+      const ans1 = (session.answer1 || '').trim();
+      const ans2 = (document.getElementById('defense-answer-2')?.value || '').trim();
 
       const defenderName = `${def1} y ${def2}`;
-      const defenseAns = `[${def1}]: ${ans1} | [${def2}]: ${ans2}`;
+      const defensePayload = {
+        def1, q1: session.q1 || '', ans1,
+        def2, q2: session.q2 || '', ans2
+      };
 
       const team = window.appState.teams[window.appState.currentTeamCode];
       const task = window.TASKS_CATALOG.find(t => t.id === taskId);
@@ -1405,7 +1447,6 @@
       const pdfState = window.appState.uploadedPdfState[wsKey];
       const queriesCount = window.appState.aiQueriesUsed[wsKey] || 0;
 
-      // Detector de similitud/copia frente a entregas previas de otros grupos
       const rivalSubs = window.appState.submissions.filter(s => s.taskId === taskId && s.teamCode !== team.code);
       let maxPlagiarism = 0;
       let copiedFromTeam = '';
@@ -1420,19 +1461,25 @@
       showModal(`
         <div class="p-8 text-center">
           <div class="w-12 h-12 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-          <h3 class="text-lg font-bold text-slate-900 mb-1">Auditando Texto y Diseño Visual...</h3>
-          <p class="text-xs text-slate-500">El Tribunal Técnico está evaluando las ${pdfState.numPages} diapositivas defendidas por <strong>${defenderName}</strong> según la rúbrica oficial del estándar ${task.std}.</p>
+          <h3 class="text-lg font-bold text-slate-900 mb-1">Auditando Texto, Diseño Visual y Defensa...</h3>
+          <p class="text-xs text-slate-500">El Tribunal Técnico está evaluando las ${pdfState.numPages} diapositivas y las respuestas de <strong>${defenderName}</strong> según la rúbrica del estándar ${task.std}.</p>
         </div>
       `);
 
       const rubric = getTaskRubric(task.id);
-      const evalResult = await callGeminiStructuredEval(task, rubric, pdfState, defenseAns, maxPlagiarism, copiedFromTeam);
+      const evalResult = await callGeminiStructuredEval(task, rubric, pdfState, defensePayload);
 
       let score = Math.min(10, Math.max(0, Number(evalResult.score || 7.0)));
       if (maxPlagiarism >= 75) {
         score = Math.max(0, Math.round((score - 2.5) * 10) / 10);
       }
-      const earned = Math.round(score * effRate);
+
+      // Cálculo de impacto económico por defensa (±5% por cada defensor)
+      const defenseDetails = evalResult.defenseDetails || [];
+      const defenseBonusPct = defenseDetails.reduce((acc, d) => acc + (Number(d.pctChange) || 0), 0);
+      const baseEarned = Math.round(score * effRate);
+      const defenseMoneyDelta = Math.round(baseEarned * (defenseBonusPct / 100));
+      const earned = Math.max(0, baseEarned + defenseMoneyDelta);
 
       const leaders = getTaskLeaderboard();
       const prevLeader = leaders[task.id];
@@ -1445,9 +1492,10 @@
       const newBalance = team.balance + netChange;
       const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
+      const defTag = defenseBonusPct !== 0 ? ` · Defensa ${defenseBonusPct > 0 ? '+' : ''}${defenseBonusPct}%` : '';
       const newLedger = [
         ...(bonus > 0 ? [{ date: nowTime, desc: `Prima Reto Superado (${task.id})`, amount: bonus, type: 'IN' }] : []),
-        { date: nowTime, desc: `Facturación Encargo ${task.id} (Nota ${score.toFixed(1)}${effRate > task.rate ? ' · x2' : ''})`, amount: earned, type: 'IN' },
+        { date: nowTime, desc: `Facturación Encargo ${task.id} (Nota ${score.toFixed(1)}${effRate > task.rate ? ' · x2' : ''}${defTag})`, amount: earned, type: 'IN' },
         { date: nowTime, desc: `Inversión Licitación ${task.id}`, amount: -task.invest, type: 'OUT' },
         ...(team.ledger || [])
       ];
@@ -1461,6 +1509,9 @@
         teamName: team.name,
         defenderName,
         defenders: [def1, def2],
+        defenseDetails,
+        defenseBonusPct,
+        defenseMoneyDelta,
         score,
         invest: task.invest,
         earned,
@@ -1488,7 +1539,7 @@
         <div class="p-6 sm:p-8 overflow-y-auto">
           <div class="text-center mb-4">
             <span class="inline-block px-3 py-1 rounded-full text-xs font-extrabold ${score >= 5 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'} mb-2">
-              Dictamen Oficial · Encargo ${task.id} (Defendieron: ${defenderName})
+              Dictamen Oficial · Encargo ${task.id}
             </span>
             <div class="font-mono-num text-4xl font-extrabold text-slate-900">${score.toFixed(1)} <span class="text-base text-slate-400">/ 10</span></div>
           </div>
@@ -1505,13 +1556,34 @@
               <span class="font-mono-num font-bold text-rose-600">-${formatCurrency(task.invest)}</span>
             </div>
             <div>
-              <span class="block text-slate-400">Ingresos</span>
+              <span class="block text-slate-400">Facturación Final</span>
               <span class="font-mono-num font-bold text-emerald-600">+${formatCurrency(earned + bonus)}</span>
             </div>
             <div>
               <span class="block text-slate-400">Balance Neto</span>
               <span class="font-mono-num font-extrabold ${netChange >= 0 ? 'text-emerald-700' : 'text-rose-700'}">${netChange >= 0 ? '+' : ''}${formatCurrency(netChange)}</span>
             </div>
+          </div>
+
+          <!-- EVALUACIÓN DE DEFENSA DUAL (±5%) -->
+          <div class="mb-4 p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2 text-xs">
+            <div class="flex items-center justify-between">
+              <strong class="text-amber-950">🎙️ Evaluación de la Defensa Oral Dual:</strong>
+              <span class="font-mono-num font-extrabold px-2 py-0.5 rounded ${defenseBonusPct > 0 ? 'bg-emerald-100 text-emerald-800' : defenseBonusPct < 0 ? 'bg-rose-100 text-rose-800' : 'bg-slate-200 text-slate-800'}">
+                ${defenseBonusPct > 0 ? '+' : ''}${defenseBonusPct}% (${defenseMoneyDelta >= 0 ? '+' : ''}${formatCurrency(defenseMoneyDelta)})
+              </span>
+            </div>
+            ${defenseDetails.map(d => `
+              <div class="p-2.5 rounded-xl bg-white border border-amber-100">
+                <div class="flex items-center justify-between font-bold mb-0.5">
+                  <span class="text-slate-900">${d.student}</span>
+                  <span class="font-mono-num text-[11px] px-2 py-0.5 rounded ${d.rating === 'CORRECTA' ? 'bg-emerald-100 text-emerald-800' : d.rating === 'INCORRECTA' ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-700'}">
+                    ${d.rating} (${d.pctChange > 0 ? '+' : ''}${d.pctChange}%)
+                  </span>
+                </div>
+                <p class="text-[11px] text-slate-600">${d.comment}</p>
+              </div>
+            `).join('')}
           </div>
 
           <div class="space-y-2.5 text-xs mb-5">
@@ -1532,7 +1604,7 @@
       `);
     };
 
-    // VISTA 2: MIS ENTREGAS Y CORRECCIONES DETALLADAS
+    // VISTA 2: MIS ENTREGAS Y CORRECCIONES DETALLADAS (INCLUYE REVISIÓN DE DEFENSA ORAL)
     function renderMySubmissionsView() {
       const team = window.appState.teams[window.appState.currentTeamCode];
       const mySubs = window.appState.submissions.filter(s => s.teamCode === team.code).reverse();
@@ -1542,7 +1614,7 @@
           <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center shadow-sm">
             <span class="text-4xl block mb-3">📂</span>
             <h2 class="text-lg font-bold text-slate-900 mb-1">Aún no habéis entregado ningún proyecto</h2>
-            <p class="text-xs text-slate-500 mb-4">Id a "Licitaciones y Retos", subid vuestro PDF de Canva y aquí podréis revisar vuestros aciertos y errores.</p>
+            <p class="text-xs text-slate-500 mb-4">Id a "Licitaciones y Retos", subid vuestro PDF de Canva y aquí podréis revisar vuestros aciertos, errores y la evaluación de la defensa.</p>
             <button onclick="switchTab('catalog')" class="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">
               Ver Catálogo de Licitaciones
             </button>
@@ -1555,6 +1627,8 @@
         : mySubs[0].id;
       const activeSub = mySubs.find(s => s.id === selectedId);
       const task = window.TASKS_CATALOG.find(t => t.id === activeSub.taskId) || { title: activeSub.taskId, std: '-' };
+      const defDetails = activeSub.defenseDetails || [];
+      const defPct = activeSub.defenseBonusPct ?? 0;
 
       return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1590,6 +1664,31 @@
                 <span class="block text-[11px] text-slate-400 uppercase font-bold">Calificación</span>
                 <span class="font-mono-num text-3xl font-extrabold ${activeSub.score >= 5 ? 'text-emerald-600' : 'text-rose-600'}">${activeSub.score.toFixed(1)}</span>
               </div>
+            </div>
+
+            <!-- REVISIÓN DETALLADA DE LA DEFENSA ORAL -->
+            <div class="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-extrabold text-amber-950">🎙️ Revisión de la Defensa Relámpago Dual</h3>
+                <span class="font-mono-num font-extrabold px-2.5 py-0.5 rounded ${defPct > 0 ? 'bg-emerald-100 text-emerald-800' : defPct < 0 ? 'bg-rose-100 text-rose-800' : 'bg-slate-200 text-slate-800'}">
+                  Ajuste económico: ${defPct > 0 ? '+' : ''}${defPct}% (${(activeSub.defenseMoneyDelta || 0) >= 0 ? '+' : ''}${formatCurrency(activeSub.defenseMoneyDelta || 0)})
+                </span>
+              </div>
+              ${defDetails.length > 0 ? defDetails.map(d => `
+                <div class="p-3 rounded-xl bg-white border border-amber-100 space-y-1">
+                  <div class="flex items-center justify-between">
+                    <span class="font-bold text-slate-900">👤 ${d.student}</span>
+                    <span class="font-mono-num text-[11px] font-bold px-2 py-0.5 rounded ${d.rating === 'CORRECTA' ? 'bg-emerald-100 text-emerald-800' : d.rating === 'INCORRECTA' ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-700'}">
+                      ${d.rating} (${d.pctChange > 0 ? '+' : ''}${d.pctChange}%)
+                    </span>
+                  </div>
+                  ${d.question ? `<p class="text-[11px] text-slate-500"><strong>Pregunta:</strong> ${d.question}</p>` : ''}
+                  ${d.answer ? `<p class="text-[11px] text-slate-700"><strong>Respuesta dada:</strong> «${d.answer}»</p>` : '<p class="text-[11px] text-rose-600 italic">Sin respuesta registrada en los 30s.</p>'}
+                  <p class="text-[11px] text-indigo-800 bg-indigo-50/70 px-2.5 py-1 rounded-lg"><strong>Valoración del Tribunal:</strong> ${d.comment}</p>
+                </div>
+              `).join('') : `
+                <p class="text-slate-600">Defensa completada por <strong>${activeSub.defenderName || 'el equipo'}</strong> sin ajuste porcentual adicional (0%).</p>
+              `}
             </div>
 
             ${activeSub.visualFeedback ? `
@@ -1630,13 +1729,28 @@
       `;
     }
 
-    // VISTA: CO-EVALUACIÓN INTERNA ENTRE SOCIOS (REPARTO DE 100 PUNTOS DE DIVIDENDOS, MÁX. 25 PROPIOS)
+    // VISTA: CO-EVALUACIÓN INTERNA ENTRE SOCIOS (ANULA A QUIÉN YA VOTÓ)
     function renderPeerEvaluationView() {
       const team = window.appState.teams[window.appState.currentTeamCode];
       const students = getTeamStudentList(team);
       const teamEvals = window.appState.peerEvaluations[team.code] || {};
-      const defaultEvaluator = students[0] || '';
+      const votedNames = Object.keys(teamEvals);
+      const pendingStudents = students.filter(s => !votedNames.includes(s));
 
+      if (pendingStudents.length === 0) {
+        return `
+          <div class="max-w-3xl mx-auto bg-white rounded-2xl border border-emerald-200 p-8 shadow-sm text-center space-y-3">
+            <span class="text-4xl block">✅</span>
+            <h1 class="text-xl font-extrabold text-slate-900">Reparto de Dividendos Completado</h1>
+            <p class="text-xs sm:text-sm text-slate-600">
+              Todos los socios de <strong>${team.name}</strong> (${votedNames.length}/${students.length}) ya han registrado su co-evaluación interna y los votos han quedado cerrados.
+            </p>
+            <p class="text-[11px] text-slate-400">Si algún socio cometió un error, el profesor puede reiniciar los votos del grupo desde su panel.</p>
+          </div>
+        `;
+      }
+
+      const defaultEvaluator = pendingStudents[0];
       const selfDefault = Math.min(25, Math.floor(100 / students.length));
       const othersPool = 100 - selfDefault;
       const otherCount = Math.max(1, students.length - 1);
@@ -1649,15 +1763,20 @@
             <span class="px-3 py-1 rounded-full bg-indigo-100 text-indigo-800 text-xs font-extrabold">🤝 Co-evaluación Interna LOMLOE</span>
             <h1 class="text-xl font-extrabold text-slate-900 mt-2">Reparto de Dividendos entre Socios (100 puntos)</h1>
             <p class="text-xs sm:text-sm text-slate-500 mt-1">
-              Al finalizar la unidad, cada miembro de <strong>${team.name}</strong> reparte <strong>100 puntos</strong> entre los integrantes según su aportación real al grupo, con un límite máximo de <strong>25 puntos para uno mismo</strong>.
+              Cada miembro de <strong>${team.name}</strong> reparte <strong>100 puntos</strong> entre los integrantes según su aportación real (máx. <strong>25 pts</strong> para uno mismo). Una vez enviado, tu voto queda cerrado.
             </p>
           </div>
 
           <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">1. Selecciona quién eres tú:</label>
+              <label class="block text-xs font-bold text-slate-700 mb-1">1. Selecciona quién eres tú (solo socios pendientes de votar):</label>
               <select id="peer-evaluator-select" onchange="syncSelfPeerLimit()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white">
-                ${students.map(s => `<option value="${s}">${s}</option>`).join('')}
+                ${students.map(s => {
+                  const alreadyVoted = votedNames.includes(s);
+                  return `<option value="${s}" ${alreadyVoted ? 'disabled' : ''} ${s === defaultEvaluator ? 'selected' : ''}>
+                    ${s}${alreadyVoted ? ' — ✓ Ya ha registrado su reparto' : ''}
+                  </option>`;
+                }).join('')}
               </select>
             </div>
 
@@ -1693,13 +1812,13 @@
             </div>
 
             <button type="button" onclick="savePeerEvaluation()" class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-sm">
-              💾 Registrar Mi Reparto de Dividendos
+              💾 Registrar Mi Reparto de Dividendos (Definitivo)
             </button>
           </div>
 
-          <div class="text-xs text-slate-500 flex items-center justify-between pt-2 border-t border-slate-100">
-            <span>Socios que ya han enviado su co-evaluación:</span>
-            <strong class="font-mono-num text-slate-800">${Object.keys(teamEvals).length} / ${students.length}</strong>
+          <div class="text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <span>Socios que ya han enviado su co-evaluación (${votedNames.length}/${students.length}):</span>
+            <strong class="text-emerald-700">${votedNames.length > 0 ? votedNames.join(', ') : 'Ninguno todavía'}</strong>
           </div>
         </div>
       `;
@@ -1741,6 +1860,15 @@
     window.savePeerEvaluation = async function() {
       const team = window.appState.teams[window.appState.currentTeamCode];
       const evaluator = document.getElementById('peer-evaluator-select')?.value;
+      if (!evaluator) return;
+
+      const existingTeamEvals = window.appState.peerEvaluations[team.code] || {};
+      if (existingTeamEvals[evaluator]) {
+        showToast(`${evaluator} ya ha registrado su reparto de dividendos anteriormente.`, 'error');
+        renderApp();
+        return;
+      }
+
       const inputs = document.querySelectorAll('.peer-share-input');
       let total = 0;
       let selfPoints = 0;
@@ -1764,18 +1892,19 @@
         return;
       }
 
-      const currentTeamEvals = { ...(window.appState.peerEvaluations[team.code] || {}), [evaluator]: shares };
+      const currentTeamEvals = { ...existingTeamEvals, [evaluator]: shares };
       window.appState.peerEvaluations[team.code] = currentTeamEvals;
 
       if (!useLocalFallback && currentUser) {
-        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', team.code), currentTeamEvals, { merge: true });
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', team.code), currentTeamEvals);
       }
-      showToast(`Co-evaluación de ${evaluator} registrada correctamente.`, 'success');
+      showToast(`Co-evaluación de ${evaluator} registrada y cerrada correctamente.`, 'success');
       renderApp();
     };
 
-    // VISTA 3: BOLSA Y RANKING (2,00 PTS AL MEJOR EQUIPO, 0,00 PTS AL PEOR Y RESTO PROPORCIONAL)
+    // VISTA 3: BOLSA Y RANKING (CON MEDIA GLOBAL DE TRABAJOS EN PERFIL DE PROFESOR)
     function renderRankingView() {
+      const isTeacher = window.appState.currentRole === 'TEACHER';
       const teams = Object.values(window.appState.teams);
       const leaders = getTaskLeaderboard();
       const extraPointsMap = computeProportionalExtraPoints(teams);
@@ -1784,6 +1913,7 @@
         const bestSubs = getTeamBestSubmissions(t.code);
         const completed = Object.keys(bestSubs).length;
         const minQuota = Math.ceil(t.members * 1.5);
+        const globalAvg = getTeamGlobalAverage(t.code);
         const teamLedSubs = Object.values(leaders).filter(l => l.teamCode === t.code);
         let azulLed = 0, rojoLed = 0, amarilloLed = 0;
         teamLedSubs.forEach(l => {
@@ -1799,6 +1929,7 @@
           completed,
           minQuota,
           quotaMet: completed >= minQuota,
+          globalAvg,
           leaderships: teamLedSubs.length,
           azulLed,
           rojoLed,
@@ -1850,6 +1981,7 @@
                   <th class="py-3.5 px-4">Pos.</th>
                   <th class="py-3.5 px-4">Consultora y Sellos</th>
                   <th class="py-3.5 px-4 text-center">Cuota Mínima</th>
+                  ${isTeacher ? '<th class="py-3.5 px-4 text-center">Media Global</th>' : ''}
                   <th class="py-3.5 px-4 text-center">Estrellas de Liderazgo</th>
                   <th class="py-3.5 px-4 text-right">Capital Neto</th>
                   <th class="py-3.5 px-4 text-right">Extra C2 / C5</th>
@@ -1888,6 +2020,15 @@
                           ${t.completed} / ${t.minQuota} ${t.quotaMet ? '✓' : ''}
                         </span>
                       </td>
+                      ${isTeacher ? `
+                        <td class="py-4 px-4 text-center">
+                          ${t.globalAvg !== null ? `
+                            <span class="font-mono-num text-xs font-extrabold px-2.5 py-1 rounded-lg ${t.globalAvg >= 5 ? 'bg-indigo-100 text-indigo-900' : 'bg-rose-100 text-rose-800'}">
+                              ${t.globalAvg.toFixed(2)} / 10
+                            </span>
+                          ` : '<span class="text-xs text-slate-400 font-mono-num">—</span>'}
+                        </td>
+                      ` : ''}
                       <td class="py-4 px-4 text-center">
                         ${t.leaderships === 0 ? `
                           <span class="text-xs text-slate-400 font-mono-num">Sin liderazgos</span>
@@ -2191,8 +2332,7 @@
 
     async function analyzeLogoWithGeminiVision(dataUrl, mimeType) {
       const base64Data = dataUrl.split(',')[1];
-      const cfg = buildGeminiFetchConfig('gemini-2.5-flash');
-      if (!base64Data || !cfg) {
+      if (!base64Data) {
         return { colors: 2, texts: 1, shapes: 2, note: 'Tasación estándar aplicada.' };
       }
 
@@ -2201,16 +2341,10 @@
 (colors: 1-6 colores distintos principales; texts: 0-4 bloques de texto; shapes: 1-6 formas o iconos principales).`;
 
       try {
-        const res = await fetch(cfg.url, {
-          method: 'POST',
-          headers: cfg.headers,
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }, { inlineData: { mimeType: mimeType || 'image/png', data: base64Data } }] }],
-            generationConfig: { responseMimeType: "application/json" }
-          })
+        const data = await fetchGeminiWithModelFallback({
+          contents: [{ role: 'user', parts: [{ text: prompt }, { inlineData: { mimeType: mimeType || 'image/png', data: base64Data } }] }],
+          generationConfig: { responseMimeType: "application/json" }
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
         const parsed = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
         return {
           colors: Math.min(6, Math.max(1, parseInt(parsed.colors) || 2)),
@@ -2688,7 +2822,7 @@
       return `
         <div class="mb-6 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
           <h1 class="text-xl font-bold text-slate-900">Inspección de Presentaciones PDF Entregadas (${subs.length})</h1>
-          <p class="text-sm text-slate-500">Vista exclusiva del profesor: revisa los PDFs, los alumnos defensores, alertas de similitud y edita manualmente cualquier nota.</p>
+          <p class="text-sm text-slate-500">Vista exclusiva del profesor: revisa los PDFs, la evaluación de los defensores (±5%), alertas de similitud y edita manualmente cualquier nota.</p>
         </div>
 
         ${subs.length === 0 ? `
@@ -2697,6 +2831,7 @@
           <div class="space-y-4">
             ${subs.map(s => {
               const task = window.TASKS_CATALOG.find(t => t.id === s.taskId) || { title: s.taskId };
+              const defPct = s.defenseBonusPct ?? 0;
               return `
                 <div class="bg-white rounded-2xl border ${s.plagiarismRisk >= 65 ? 'border-rose-300' : 'border-slate-200'} p-5 shadow-sm">
                   <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -2719,14 +2854,21 @@
                     </div>
                   </div>
                   <div class="text-[11px] text-slate-500 mb-2">
-                    Archivo: <strong>${s.pdfName}</strong> (${s.numPages} diap.) · Defendieron: <strong>${s.defenderName || 'Equipo'}</strong> · Hora: ${s.timestamp}
+                    Archivo: <strong>${s.pdfName}</strong> (${s.numPages} diap.) · Defendieron: <strong>${s.defenderName || 'Equipo'}</strong> (Ajuste defensa: <strong>${defPct > 0 ? '+' : ''}${defPct}%</strong>) · Hora: ${s.timestamp}
                   </div>
                   <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-700 mb-2">
                     <strong>Dictamen IA:</strong> ${s.feedback}
                   </div>
                   <details class="text-xs">
-                    <summary class="cursor-pointer font-bold text-indigo-600 hover:text-indigo-800">Ver texto extraído del PDF</summary>
-                    <pre class="mt-2 p-3 rounded-xl bg-slate-900 text-slate-200 text-[11px] whitespace-pre-wrap max-h-48 overflow-y-auto">${s.content || ''}</pre>
+                    <summary class="cursor-pointer font-bold text-indigo-600 hover:text-indigo-800">Ver texto extraído del PDF y respuestas de defensa</summary>
+                    <div class="mt-2 space-y-2">
+                      ${(s.defenseDetails || []).map(d => `
+                        <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px]">
+                          <strong>${d.student} [${d.rating} ${d.pctChange > 0 ? '+' : ''}${d.pctChange}%]:</strong> «${d.answer || 'Sin respuesta'}» — <em>${d.comment}</em>
+                        </div>
+                      `).join('')}
+                      <pre class="p-3 rounded-xl bg-slate-900 text-slate-200 text-[11px] whitespace-pre-wrap max-h-48 overflow-y-auto">${s.content || ''}</pre>
+                    </div>
                   </details>
                 </div>
               `;
@@ -2772,8 +2914,9 @@
       const newFeedback = document.getElementById('override-feedback-val').value.trim();
 
       const task = window.TASKS_CATALOG.find(t => t.id === sub.taskId) || { rate: 400 };
-      const oldRate = sub.score > 0 ? Math.round(sub.earned / sub.score) : getEffectiveTaskRate(task);
-      const newEarned = Math.round(newScore * oldRate);
+      const defMult = 1 + ((sub.defenseBonusPct || 0) / 100);
+      const oldRate = sub.score > 0 ? (sub.earned / (sub.score * defMult)) : getEffectiveTaskRate(task);
+      const newEarned = Math.max(0, Math.round(newScore * oldRate * defMult));
       const diff = newEarned - (sub.earned || 0);
 
       const updatedSub = { ...sub, score: newScore, earned: newEarned, feedback: newFeedback };
@@ -2822,7 +2965,7 @@
       renderApp();
     };
 
-    // PANEL PROFESOR: EQUIPOS, CONFIGURACIÓN API GEMINI Y BOLETÍN OFICIAL
+    // PANEL PROFESOR: EQUIPOS (CON REINICIO DE DIVIDENDOS), CONFIGURACIÓN API GEMINI Y BOLETÍN
     function renderTeacherTeamsView() {
       const teams = Object.values(window.appState.teams).sort((a, b) => a.code.localeCompare(b.code));
       const hasApiKey = Boolean((window.appState.geminiApiKey || '').trim());
@@ -2834,7 +2977,7 @@
               <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div>
                   <h2 class="text-lg font-bold text-slate-900">Consultoras Registradas (${teams.length})</h2>
-                  <p class="text-xs text-slate-500">Gestiona los grupos, integrantes y tarjetas secretas de acceso.</p>
+                  <p class="text-xs text-slate-500">Gestiona los grupos, integrantes, tarjetas secretas y reinicio de reparto de dividendos.</p>
                 </div>
                 <button type="button" onclick="openPrintableCardsModal()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">
                   🖨️ Tarjetas de Acceso
@@ -2842,23 +2985,35 @@
               </div>
 
               <div class="space-y-2.5 mb-5">
-                ${teams.map(t => `
-                  <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div>
-                      <div class="flex items-center gap-2">
-                        <span class="font-mono-num font-extrabold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">${t.code}</span>
-                        <strong class="text-slate-900">${t.name}</strong>
+                ${teams.map(t => {
+                  const votedCount = Object.keys(window.appState.peerEvaluations[t.code] || {}).length;
+                  const studentsCount = getTeamStudentList(t).length;
+                  return `
+                    <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        <div class="flex items-center gap-2">
+                          <span class="font-mono-num font-extrabold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">${t.code}</span>
+                          <strong class="text-slate-900">${t.name}</strong>
+                          <span class="font-mono-num text-[10px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                            Dividendos: ${votedCount}/${studentsCount}
+                          </span>
+                        </div>
+                        <p class="text-[11px] text-slate-500 mt-1">${t.members} socios: ${t.studentNames || 'Sin nombres'}</p>
                       </div>
-                      <p class="text-[11px] text-slate-500 mt-1">${t.members} socios: ${t.studentNames || 'Sin nombres'}</p>
+                      <div class="flex items-center gap-1.5">
+                        <span class="font-mono-num font-bold text-slate-800 mr-1">${formatCurrency(t.balance)}</span>
+                        <button type="button" onclick="resetTeamDividendsAdmin('${t.code}')" ${votedCount === 0 ? 'disabled' : ''}
+                          title="Reiniciar votos de reparto de dividendos de este grupo"
+                          class="px-2.5 py-1 rounded-lg font-bold transition ${votedCount > 0 ? 'bg-indigo-100 hover:bg-indigo-200 text-indigo-800' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}">
+                          🔄 Reiniciar Dividendos
+                        </button>
+                        <button type="button" onclick="deleteTeamAdmin('${t.code}')" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold">
+                          Eliminar
+                        </button>
+                      </div>
                     </div>
-                    <div class="flex items-center gap-2">
-                      <span class="font-mono-num font-bold text-slate-800">${formatCurrency(t.balance)}</span>
-                      <button type="button" onclick="deleteTeamAdmin('${t.code}')" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold">
-                        Eliminar
-                      </button>
-                    </div>
-                  </div>
-                `).join('')}
+                  `;
+                }).join('')}
               </div>
 
               <form id="create-team-form" class="pt-4 border-t border-slate-100 space-y-3">
@@ -2938,6 +3093,17 @@
         </div>
       `;
     }
+
+    window.resetTeamDividendsAdmin = async function(teamCode) {
+      const team = window.appState.teams[teamCode];
+      if (!team) return;
+      delete window.appState.peerEvaluations[teamCode];
+      if (!useLocalFallback && currentUser) {
+        await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', teamCode));
+      }
+      showToast(`🔄 Reparto de dividendos reiniciado para ${team.name}.`, 'success');
+      renderApp();
+    };
 
     window.saveGeminiApiKeyToFirestore = async function() {
       const val = document.getElementById('gemini-api-key-input')?.value?.trim() || '';
@@ -3051,10 +3217,11 @@
       `);
     };
 
-    // INTEGRACIÓN CON GEMINI (DIRECTOR TÉCNICO IA + AUDITORÍA ESTRUCTURADA DE PDF)
+    // INTEGRACIÓN CON GEMINI (DIRECTOR TÉCNICO IA + AUDITORÍA ESTRUCTURADA DE PDF Y DEFENSA DUAL ±5%)
     window.sendAiMentorQuery = async function(event, taskId) {
       event.preventDefault();
       const input = document.getElementById('ai-chat-input');
+      const submitBtn = document.getElementById('ai-chat-submit');
       const question = input?.value?.trim();
       if (!question) return;
 
@@ -3074,45 +3241,66 @@
       }
 
       window.appState.aiQueriesUsed[wsKey] = used + 1;
-      window.appState.chatHistory[wsKey] = [...(window.appState.chatHistory[wsKey] || []), { role: 'user', text: question }];
+      const prevHistory = window.appState.chatHistory[wsKey] || [];
+      window.appState.chatHistory[wsKey] = [...prevHistory, { role: 'user', text: question }];
       input.value = '';
       renderApp();
 
-      const prompt = `Eres el Director Técnico de una consultora ambiental para alumnos de 4º ESO (Cultura Científica).
-Encargo: ${task.id} - ${task.title} (${task.brief}).
-Pregunta del equipo: "${question}"
-Responde en español de forma clara, rigurosa y breve (máximo 110 palabras), orientando sobre estructura o conceptos científicos sin redactarles la presentación completa.`;
+      const btnAfterRender = document.getElementById('ai-chat-submit');
+      if (btnAfterRender) {
+        btnAfterRender.disabled = true;
+        btnAfterRender.textContent = '...';
+      }
 
-      let replyText = 'Enfocad la presentación en causas físicas/químicas, datos verificables y propuestas realistas distribuidas de forma visual en cada diapositiva.';
+      const systemContext = `Eres el Director Técnico de una consultora ambiental para alumnos de 4º ESO (Cultura Científica).
+Encargo activo: ${task.id} (Estándar ${task.std}) - "${task.title}".
+Descripción del encargo: ${task.brief}
+Extensión recomendada en Canva: ${task.slidesRec}.
+Instrucciones: Responde directamente y de forma específica a la duda concreta del alumno en español (máximo 140 palabras), con rigor científico adaptado a 4º ESO, dando ejemplos, datos o estructura de diapositivas sin redactarles el trabajo entero.`;
+
+      const contentsPayload = [
+        { role: 'user', parts: [{ text: systemContext }] },
+        { role: 'model', parts: [{ text: 'Entendido. Ayudaré al equipo con orientaciones científicas y visuales concretas sobre este encargo.' }] },
+        ...window.appState.chatHistory[wsKey].map(m => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.text }]
+        }))
+      ];
+
+      let replyText = '';
       try {
-        const cfg = buildGeminiFetchConfig('gemini-2.5-flash');
-        if (!cfg) throw new Error('Sin clave API configurada');
-        const res = await fetch(cfg.url, {
-          method: 'POST',
-          headers: cfg.headers,
-          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }] })
+        const data = await fetchGeminiWithModelFallback({
+          contents: contentsPayload,
+          generationConfig: { temperature: 0.65, maxOutputTokens: 350 }
         });
-        if (res.ok) {
-          const data = await res.json();
-          replyText = data.candidates?.[0]?.content?.parts?.[0]?.text || replyText;
-        }
+        replyText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+        if (!replyText) throw new Error('Respuesta vacía del modelo.');
       } catch (err) {
-        console.warn('Fallback mentor IA:', err.message);
+        console.warn('Error Director Técnico IA:', err.message);
+        replyText = `⚠️ No se pudo conectar con Gemini (${err.message}). Pide al profesor que revise la clave API en su panel.`;
       }
 
       window.appState.chatHistory[wsKey].push({ role: 'assistant', text: replyText });
       renderApp();
     };
 
-    async function callGeminiStructuredEval(task, rubric, pdfState, defenseAns, plagiarismRisk, copiedFromTeam) {
+    async function callGeminiStructuredEval(task, rubric, pdfState, defensePayload) {
       const rubricText = rubric.map(r => `- ${r.name} (${r.weight}%): ${r.desc}`).join('\n');
-      const prompt = `Eres el Tribunal Científico de Cultura Científica de 4º ESO. Evalúa esta presentación exportada de Canva.
+      const prompt = `Eres el Tribunal Científico de Cultura Científica de 4º ESO. Evalúa esta presentación exportada de Canva y la defensa oral de dos alumnos.
 Encargo: ${task.id} (Estándar ${task.std}) - ${task.title}
 Extensión recomendada: ${task.slidesRec} (Entregadas: ${pdfState.numPages} diapositivas).
 Rúbrica oficial:
 ${rubricText}
 
-Defensa relámpago de los dos alumnos: "${defenseAns}"
+Defensa Relámpago Dual (2 alumnos × 30s):
+- Defensor 1 (${defensePayload.def1}): Pregunta: "${defensePayload.q1}" | Respuesta: "${defensePayload.ans1 || '(Sin respuesta)'}"
+- Defensor 2 (${defensePayload.def2}): Pregunta: "${defensePayload.q2}" | Respuesta: "${defensePayload.ans2 || '(Sin respuesta)'}"
+
+Reglas para evaluar cada defensa individualmente:
+- "CORRECTA" (+5%): explica con rigor científico y coherencia con el PDF del equipo.
+- "NORMAL" (0%): respuesta básica, parcial o aceptable sin errores graves.
+- "INCORRECTA" (-5%): respuesta vacía, incoherente, errónea científicamente o contradice el trabajo.
+
 Texto extraído del PDF:
 ${pdfState.extractedText.slice(0, 6500)}
 
@@ -3123,6 +3311,10 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato:
   "visualFeedback": "Comentario sobre diseño, síntesis y limpieza visual de las diapositivas en 1 frase.",
   "strengths": ["Acierto 1", "Acierto 2"],
   "weaknesses": ["Punto de mejora 1"],
+  "defenseEval": [
+    {"student": "${defensePayload.def1}", "rating": "CORRECTA", "comment": "Motivo breve de la valoración."},
+    {"student": "${defensePayload.def2}", "rating": "NORMAL", "comment": "Motivo breve de la valoración."}
+  ],
   "criterionScores": [
     {"name": "${rubric[0]?.name || 'Rigor científico'}", "weight": ${rubric[0]?.weight || 35}, "score": 8.0}
   ]
@@ -3133,19 +3325,39 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato:
         parts.push({ inlineData: { mimeType: 'image/jpeg', data: b64 } });
       });
 
-      try {
-        const cfg = buildGeminiFetchConfig('gemini-2.5-flash');
-        if (!cfg) throw new Error('Sin clave API configurada');
-        const res = await fetch(cfg.url, {
-          method: 'POST',
-          headers: cfg.headers,
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts }],
-            generationConfig: { responseMimeType: "application/json" }
-          })
+      const normalizeDefenseEval = (rawList) => {
+        const defaults = [
+          { student: defensePayload.def1, question: defensePayload.q1, answer: defensePayload.ans1 },
+          { student: defensePayload.def2, question: defensePayload.q2, answer: defensePayload.ans2 }
+        ];
+        return defaults.map((def, i) => {
+          const item = Array.isArray(rawList) ? rawList[i] : null;
+          let rating = (item?.rating || '').toUpperCase().trim();
+          if (!['CORRECTA', 'NORMAL', 'INCORRECTA'].includes(rating)) {
+            rating = !def.answer || def.answer.length < 12 ? 'INCORRECTA' : 'NORMAL';
+          }
+          const pctChange = rating === 'CORRECTA' ? 5 : rating === 'INCORRECTA' ? -5 : 0;
+          const comment = item?.comment || (rating === 'CORRECTA'
+            ? 'Respuesta sólida y coherente con la presentación (+5%).'
+            : rating === 'INCORRECTA'
+              ? 'Respuesta insuficiente o imprecisa (-5%).'
+              : 'Respuesta aceptable acorde al contenido (0%).');
+          return {
+            student: def.student,
+            question: def.question,
+            answer: def.answer,
+            rating,
+            pctChange,
+            comment
+          };
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+      };
+
+      try {
+        const data = await fetchGeminiWithModelFallback({
+          contents: [{ role: 'user', parts }],
+          generationConfig: { responseMimeType: "application/json" }
+        });
         const parsed = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
         return {
           score: typeof parsed.score === 'number' ? parsed.score : 7.2,
@@ -3153,6 +3365,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato:
           visualFeedback: parsed.visualFeedback || 'Buena organización visual por diapositivas.',
           strengths: Array.isArray(parsed.strengths) && parsed.strengths.length ? parsed.strengths : ['Estructura adecuada al estándar curricular.'],
           weaknesses: Array.isArray(parsed.weaknesses) && parsed.weaknesses.length ? parsed.weaknesses : ['Conviene reforzar los datos cuantitativos.'],
+          defenseDetails: normalizeDefenseEval(parsed.defenseEval),
           criterionScores: Array.isArray(parsed.criterionScores) && parsed.criterionScores.length
             ? parsed.criterionScores
             : rubric.map(r => ({ name: r.name, weight: r.weight, score: parsed.score || 7.2 }))
@@ -3165,6 +3378,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato:
           visualFeedback: `Se han revisado ${pdfState.numPages} diapositivas exportadas desde Canva.`,
           strengths: ['Entrega completa con defensa relámpago dual registrada.'],
           weaknesses: ['Añadir más datos cuantitativos y esquemas comparativos.'],
+          defenseDetails: normalizeDefenseEval(null),
           criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: Math.round(baseScore * 10) / 10 }))
         };
       }
