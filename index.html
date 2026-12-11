@@ -145,12 +145,18 @@
 
     <!-- Banner Boletín Oficial -->
     <div id="global-event-banner" class="hidden bg-amber-400 text-slate-950 px-4 py-2 text-xs sm:text-sm font-semibold shadow-sm">
-      <div class="max-w-7xl mx-auto flex items-center justify-between gap-4">
-        <div class="flex items-center gap-2">
-          <span class="text-base">📢</span>
-          <span id="global-event-text">Aviso del Ministerio</span>
+      <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="text-base shrink-0">📢</span>
+          <span id="global-event-text" class="truncate">Aviso del Ministerio</span>
         </div>
-        <span class="text-[10px] uppercase tracking-wider bg-slate-950/15 px-2 py-0.5 rounded font-mono-num shrink-0">Boletín Oficial</span>
+        <div id="global-event-actions" class="flex items-center gap-2 shrink-0">
+          <button type="button" onclick="openBulletinHistoryModal()"
+            class="text-[11px] font-extrabold bg-slate-950/15 hover:bg-slate-950/25 px-2.5 py-1 rounded-lg transition">
+            📜 Histórico (<span id="global-event-count">0</span>)
+          </button>
+          <span class="text-[10px] uppercase tracking-wider bg-slate-950/15 px-2 py-0.5 rounded font-mono-num">Boletín Oficial</span>
+        </div>
       </div>
     </div>
 
@@ -166,7 +172,7 @@
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
 
-    const APP_BUILD_VERSION = 'v3.7 · 11/12/2026';
+    const APP_BUILD_VERSION = 'v3.8 · 11/12/2026';
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'ecoconsultora-sj-4eso-v2';
     const firebaseClientKey = ["AIza", "SyD9h6LF5c", "SEv4PubK7wmi", "bJwLoEVc5LDFs"].join("");
     const firebaseConfig = {
@@ -275,6 +281,7 @@
       teacherSecretCode: 'PROFE-SJ',
       geminiApiKey: '',
       marketClosed: false,
+      bulletinBannerVisible: true,
       flashTaskId: null,
       activeTab: 'catalog',
       teams: {},
@@ -721,6 +728,7 @@
         if (d.teacherCode) window.appState.teacherSecretCode = d.teacherCode;
         if (d.geminiApiKey !== undefined) window.appState.geminiApiKey = d.geminiApiKey;
         window.appState.marketClosed = Boolean(d.marketClosed);
+        window.appState.bulletinBannerVisible = d.bulletinBannerVisible !== undefined ? Boolean(d.bulletinBannerVisible) : true;
         window.appState.flashTaskId = d.flashTaskId || null;
       }
     }
@@ -782,9 +790,11 @@
             discoveredAvailableModels = null;
           }
           window.appState.marketClosed = Boolean(d.marketClosed);
+          window.appState.bulletinBannerVisible = d.bulletinBannerVisible !== undefined ? Boolean(d.bulletinBannerVisible) : true;
           window.appState.flashTaskId = d.flashTaskId || null;
           updateMarketClosedBanner();
           updateFlashTaskBanner();
+          updateEventBanner();
           if (window.appState.currentRole) renderApp();
         }
       }, (err) => console.error(err));
@@ -932,15 +942,134 @@
     function updateEventBanner() {
       const banner = document.getElementById('global-event-banner');
       const textEl = document.getElementById('global-event-text');
+      const actionsEl = document.getElementById('global-event-actions');
       if (!banner || !textEl) return;
-      if (window.appState.protocolEvents.length > 0) {
+
+      const totalEvents = window.appState.protocolEvents.length;
+      const shouldShow = totalEvents > 0 && window.appState.bulletinBannerVisible !== false;
+
+      if (shouldShow) {
         const latest = window.appState.protocolEvents[0];
-        textEl.textContent = `${latest.title}: ${latest.desc} (${latest.amount >= 0 ? '+' : ''}${formatCurrency(latest.amount)})`;
+        const targetLabel = latest.target && latest.target !== 'ALL'
+          ? (window.appState.teams[latest.target]?.name || latest.target)
+          : 'Todos los equipos';
+        textEl.textContent = `${latest.title}: ${latest.desc} [${targetLabel}: ${latest.amount >= 0 ? '+' : ''}${formatCurrency(latest.amount)}]`;
+
+        if (actionsEl) {
+          const isTeacher = window.appState.currentRole === 'TEACHER';
+          actionsEl.innerHTML = `
+            <button type="button" onclick="openBulletinHistoryModal()"
+              class="text-[11px] font-extrabold bg-slate-950/15 hover:bg-slate-950/25 px-2.5 py-1 rounded-lg transition">
+              📜 Histórico (${totalEvents})
+            </button>
+            ${isTeacher ? `
+              <button type="button" onclick="toggleBulletinBannerVisibility(false)" title="Ocultar la franja superior del Boletín Oficial"
+                class="text-[11px] font-extrabold bg-slate-900 text-amber-300 hover:bg-slate-800 px-2.5 py-1 rounded-lg transition">
+                👁️‍🗨️ Ocultar aviso
+              </button>
+            ` : `
+              <span class="text-[10px] uppercase tracking-wider bg-slate-950/15 px-2 py-0.5 rounded font-mono-num">Boletín Oficial</span>
+            `}
+          `;
+        }
         banner.classList.remove('hidden');
       } else {
         banner.classList.add('hidden');
       }
     }
+
+    window.toggleBulletinBannerVisibility = async function(visible) {
+      const nextVal = Boolean(visible);
+      window.appState.bulletinBannerVisible = nextVal;
+      updateEventBanner();
+      if (!useLocalFallback && currentUser) {
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { bulletinBannerVisible: nextVal }, { merge: true });
+      }
+      showToast(nextVal ? '📢 Franja del Boletín Oficial visible.' : '👁️‍🗨️ Franja del Boletín Oficial oculta (el histórico sigue disponible).', 'info');
+      if (window.appState.currentRole) renderApp();
+    };
+
+    window.deleteBulletinEventAdmin = async function(evId) {
+      window.appState.protocolEvents = window.appState.protocolEvents.filter(e => e.id !== evId);
+      updateEventBanner();
+      if (!useLocalFallback && currentUser) {
+        await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'protocol_events', evId));
+      }
+      showToast('Registro eliminado del histórico del Boletín Oficial.', 'info');
+      if (document.getElementById('bulletin-history-modal-body')) {
+        openBulletinHistoryModal();
+      }
+      if (window.appState.currentRole) renderApp();
+    };
+
+    window.openBulletinHistoryModal = function() {
+      const events = window.appState.protocolEvents || [];
+      const isTeacher = window.appState.currentRole === 'TEACHER';
+
+      showModal(`
+        <div id="bulletin-history-modal-body" class="p-6 sm:p-8 overflow-y-auto">
+          <div class="flex items-center justify-between gap-3 pb-4 border-b border-slate-100 mb-4">
+            <div>
+              <span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-extrabold uppercase">Boletín Oficial del Ministerio</span>
+              <h3 class="text-lg font-extrabold text-slate-900 mt-1">📜 Histórico de Resoluciones y Ajustes (${events.length})</h3>
+            </div>
+            ${isTeacher && events.length > 0 ? `
+              <button type="button" onclick="toggleBulletinBannerVisibility(${!window.appState.bulletinBannerVisible}); openBulletinHistoryModal();"
+                class="px-3 py-1.5 rounded-xl text-xs font-bold border transition ${window.appState.bulletinBannerVisible ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300' : 'bg-amber-400 hover:bg-amber-500 text-slate-950 border-amber-500'}">
+                ${window.appState.bulletinBannerVisible ? '👁️‍🗨️ Ocultar franja superior' : '📢 Mostrar franja superior'}
+              </button>
+            ` : ''}
+          </div>
+
+          ${events.length === 0 ? `
+            <div class="p-8 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+              Aún no se ha publicado ninguna resolución en el Boletín Oficial.
+            </div>
+          ` : `
+            <div class="space-y-2.5 max-h-80 overflow-y-auto pr-1 mb-5">
+              ${events.map((ev, idx) => {
+                const targetName = ev.target && ev.target !== 'ALL'
+                  ? (window.appState.teams[ev.target]?.name || ev.target)
+                  : 'Todos los equipos';
+                const timeStr = ev.createdAt
+                  ? new Date(ev.createdAt).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+                  : '';
+                return `
+                  <div class="p-3.5 rounded-xl border ${idx === 0 ? 'bg-amber-50/80 border-amber-300' : 'bg-slate-50 border-slate-200'} flex items-start justify-between gap-3 text-xs">
+                    <div class="min-w-0">
+                      <div class="flex flex-wrap items-center gap-1.5 mb-1">
+                        ${idx === 0 ? '<span class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold">Último</span>' : ''}
+                        <strong class="text-slate-900">${ev.title}</strong>
+                        <span class="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-600">→ ${targetName}</span>
+                        ${timeStr ? `<span class="font-mono-num text-[10px] text-slate-400">${timeStr}</span>` : ''}
+                      </div>
+                      <p class="text-slate-600 leading-relaxed">${ev.desc}</p>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span class="font-mono-num font-extrabold px-2.5 py-1 rounded-lg ${ev.amount >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
+                        ${ev.amount >= 0 ? '+' : ''}${formatCurrency(ev.amount)}
+                      </span>
+                      ${isTeacher ? `
+                        <button type="button" onclick="deleteBulletinEventAdmin('${ev.id}')" title="Eliminar del histórico"
+                          class="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold">
+                          🗑️
+                        </button>
+                      ` : ''}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+
+          <div class="flex justify-end pt-3 border-t border-slate-100">
+            <button type="button" onclick="closeModal()" class="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">
+              Cerrar Histórico
+            </button>
+          </div>
+        </div>
+      `);
+    };
 
     document.getElementById('login-form').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -971,6 +1100,7 @@
       document.getElementById('app-shell').classList.remove('hidden');
       updateMarketClosedBanner();
       updateFlashTaskBanner();
+      updateEventBanner();
       renderApp();
     }
 
@@ -3686,8 +3816,20 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
             </div>
 
             <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-              <h2 class="text-base font-bold text-slate-900 mb-1">📢 Boletín Oficial y Ajustes de Mercado</h2>
-              <p class="text-xs text-slate-500 mb-4">Aplica subvenciones, ecotasas o publica un encargo urgente flash x2.</p>
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <h2 class="text-base font-bold text-slate-900">📢 Boletín Oficial y Ajustes de Mercado</h2>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" onclick="openBulletinHistoryModal()"
+                    class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-extrabold transition">
+                    📜 Histórico (${window.appState.protocolEvents.length})
+                  </button>
+                  <button type="button" onclick="toggleBulletinBannerVisibility(${!window.appState.bulletinBannerVisible})"
+                    class="px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${window.appState.bulletinBannerVisible ? 'bg-slate-900 text-amber-300 border-slate-900 hover:bg-slate-800' : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'}">
+                    ${window.appState.bulletinBannerVisible ? '👁️ Visible' : '👁️‍🗨️ Oculto'}
+                  </button>
+                </div>
+              </div>
+              <p class="text-xs text-slate-500 mb-4">Aplica subvenciones, ecotasas o publica un encargo urgente flash x2. Puedes ocultar la franja superior sin borrar el histórico.</p>
 
               <form id="global-event-form" class="space-y-3 mb-5">
                 <input type="text" id="event-title-input" placeholder="Título (ej: Subvención I+D Solar)" required class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" />
@@ -3801,9 +3943,11 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
 
           const evObj = { id: `ev-${Date.now()}`, title, desc, amount, target, createdAt: Date.now() };
           window.appState.protocolEvents.unshift(evObj);
+          window.appState.bulletinBannerVisible = true;
           updateEventBanner();
           if (!useLocalFallback && currentUser) {
             await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'protocol_events', evObj.id), evObj);
+            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { bulletinBannerVisible: true }, { merge: true });
           }
           showToast('Boletín oficial publicado y saldos actualizados.', 'success');
           renderApp();
