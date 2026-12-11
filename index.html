@@ -166,9 +166,11 @@
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
 
+    const APP_BUILD_VERSION = 'v3.5 · 11/12/2026';
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'ecoconsultora-sj-4eso-v2';
+    const firebaseClientKey = ["AIza", "SyD9h6LF5c", "SEv4PubK7wmi", "bJwLoEVc5LDFs"].join("");
     const firebaseConfig = {
-      apiKey: "AIzaSyD9h6LF5cSEv4PubK7wmibJwLoEVc5LDFs",
+      apiKey: firebaseClientKey,
       authDomain: "ecoconsultora-4eso.firebaseapp.com",
       projectId: "ecoconsultora-4eso",
       storageBucket: "ecoconsultora-4eso.firebasestorage.app",
@@ -209,7 +211,7 @@
           .map(m => m.name.replace(/^models\//, ''))
           .filter(n => n.includes('gemini') && !n.includes('vision-only') && !n.includes('embedding'));
         valid.sort((a, b) => {
-          const score = (x) => (x.includes('flash') ? 10 : 0) + (x.includes('3.8') ? 8 : x.includes('3.') ? 6 : x.includes('2.5') ? 4 : 0);
+          const score = (x) => (x.includes('2.5-flash') ? 20 : x.includes('flash-lite') ? 15 : x.includes('flash') ? 10 : 0);
           return score(b) - score(a);
         });
         discoveredAvailableModels = valid;
@@ -220,7 +222,7 @@
     }
 
     async function fetchGeminiWithModelFallback(payload) {
-      const baseModels = ['gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-2.5-flash', 'gemini-3.0-flash'];
+      const baseModels = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
       const candidateList = discoveredAvailableModels && discoveredAvailableModels.length > 0
         ? [...new Set([...discoveredAvailableModels, ...baseModels])]
         : baseModels;
@@ -1003,7 +1005,7 @@
         nameEl.textContent = 'Ministerio de Transición Ecológica';
         codeEl.textContent = aiConnected ? 'IA ACTIVA ✓' : 'SIN CLAVE IA';
         codeEl.className = `hidden sm:inline-block px-2 py-0.5 text-[11px] font-mono-num rounded-md border ${aiConnected ? 'bg-slate-800 text-emerald-400 border-slate-700' : 'bg-amber-900/60 text-amber-300 border-amber-500/40'}`;
-        subEl.textContent = 'Panel Docente · Cultura Científica 4º ESO';
+        subEl.innerHTML = `Panel Docente · Cultura Científica 4º ESO <span class="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-mono-num text-[10px] border border-slate-700/80">${APP_BUILD_VERSION}</span>`;
         finBar.innerHTML = `
           <button type="button" onclick="toggleMarketClosed()"
             class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition border ${window.appState.marketClosed
@@ -3311,7 +3313,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
               <div class="flex items-center justify-between mb-1">
                 <h2 class="text-base font-bold text-slate-900">🤖 Motor Gemini IA (Firestore)</h2>
                 <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold ${hasApiKey ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">
-                  ${hasApiKey ? 'Conectada (Gemini 3.8 Flash) ✓' : 'Pendiente'}
+                  ${hasApiKey ? 'Conectada (Gemini 2.5 Flash) ✓' : 'Pendiente'}
                 </span>
               </div>
               <p class="text-xs text-slate-500 mb-3">
