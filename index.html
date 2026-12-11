@@ -846,7 +846,7 @@
       if (!window.appState.teams[teamCode]) return;
       window.appState.teams[teamCode] = { ...window.appState.teams[teamCode], ...updates };
       if (!useLocalFallback && currentUser) {
-        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teams', teamCode), updates);
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teams', teamCode), updates, { merge: true });
       }
     }
 
@@ -3269,11 +3269,10 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         const initials = (team.name || teamCode).slice(0, 2).toUpperCase();
         const teamUpdates = {};
 
-        // 1. Resetear Caja y Extracto usando saveTeamUpdate
+        // 1. Resetear Caja y Extracto
         if (section === 'economy' || section === 'all') {
-          const cleanLedger = [{ date: 'Inicio', desc: 'Capital social inicial', amount: INITIAL_CAPITAL, type: 'IN' }];
           teamUpdates.balance = INITIAL_CAPITAL;
-          teamUpdates.ledger = cleanLedger;
+          teamUpdates.ledger = [{ date: 'Inicio', desc: 'Capital social inicial', amount: INITIAL_CAPITAL, type: 'IN' }];
         }
 
         // 2. Resetear Logotipo
@@ -3289,28 +3288,15 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
           };
         }
 
-        // 3. Resetear Trabajos / Entregas (cubre tanto colecciones separadas como campos en team)
+        // 3. Resetear Trabajos / Entregas (window.appState.submissions es un Array)
         if (section === 'deliverables' || section === 'all') {
-          if (team.submissions) teamUpdates.submissions = {};
-          if (team.tasks) teamUpdates.tasks = {};
-          if (team.deliverables) teamUpdates.deliverables = {};
+          const teamSubs = (window.appState.submissions || []).filter(s => s.teamCode === teamCode);
+          window.appState.submissions = (window.appState.submissions || []).filter(s => s.teamCode !== teamCode);
 
-          const subCollections = ['submissions', 'deliverables', 'reports', 'tasks'];
-          for (const colName of subCollections) {
-            const store = window.appState[colName];
-            if (!store || typeof store !== 'object') continue;
-            if (store[teamCode]) {
-              delete store[teamCode];
-              if (!useLocalFallback && currentUser) {
-                await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', colName, teamCode)).catch(() => {});
-              }
-            }
-            for (const k of Object.keys(store)) {
-              if (k.startsWith(teamCode + '_') || k.startsWith(teamCode + '-') || store[k]?.teamCode === teamCode) {
-                delete store[k];
-                if (!useLocalFallback && currentUser) {
-                  await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', colName, k)).catch(() => {});
-                }
+          if (!useLocalFallback && currentUser) {
+            for (const sub of teamSubs) {
+              if (sub.id) {
+                await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', sub.id));
               }
             }
           }
@@ -3320,24 +3306,17 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         if (section === 'dividends' || section === 'all') {
           if (window.appState.peerEvaluations) delete window.appState.peerEvaluations[teamCode];
           if (!useLocalFallback && currentUser) {
-            await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', teamCode)).catch(() => {});
+            await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', teamCode));
           }
         }
 
-        // Guardar en Firestore y almacenamiento local usando saveTeamUpdate
+        // Guardar cambios de equipo en Firestore
         if (Object.keys(teamUpdates).length > 0) {
-          if (typeof saveTeamUpdate === 'function') {
-            await saveTeamUpdate(teamCode, teamUpdates);
-          } else {
-            Object.assign(team, teamUpdates);
-            if (!useLocalFallback && currentUser) {
-              await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teams', teamCode), teamUpdates, { merge: true });
-            }
-          }
+          await saveTeamUpdate(teamCode, teamUpdates);
         }
 
         if (!skipConfirm) {
-          if (typeof showToast === 'function') showToast(`✅ Reseteo aplicado para ${team.name}.`, 'success');
+          showToast(`✅ Reseteo aplicado y guardado en Firebase para ${team.name}.`, 'success');
           renderApp();
         }
       } catch (err) {
