@@ -166,7 +166,7 @@
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
 
-    const APP_BUILD_VERSION = 'v3.5 · 11/12/2026';
+    const APP_BUILD_VERSION = 'v3.6 · 11/12/2026';
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'ecoconsultora-sj-4eso-v2';
     const firebaseClientKey = ["AIza", "SyD9h6LF5c", "SEv4PubK7wmi", "bJwLoEVc5LDFs"].join("");
     const firebaseConfig = {
@@ -288,7 +288,9 @@
       chatHistory: {},
       aiQueriesUsed: {},
       uploadedPdfState: {},
-      pendingDefenseSession: null
+      pendingDefenseSession: null,
+      isSubmittingAudit: false,
+      isStartingDefense: false
     };
 
     function createDefaultLogoSvg(bg, accent, text) {
@@ -1114,7 +1116,7 @@
         const effRate = getEffectiveTaskRate(task);
         const isFlash = window.appState.flashTaskId === task.id;
         const wsKey = `${team.code}_${task.id}`;
-        const queriesCount = window.appState.aiQueriesUsed[wsKey] || 0;
+        const queriesCount = (team.aiQueriesByTask && team.aiQueriesByTask[task.id] !== undefined) ? team.aiQueriesByTask[task.id] : (window.appState.aiQueriesUsed[wsKey] || 0);
         const freeRemaining = Math.max(0, 2 - queriesCount);
         const messages = window.appState.chatHistory[wsKey] || [];
         const pdfState = window.appState.uploadedPdfState[wsKey];
@@ -1378,6 +1380,14 @@
             canvas.height = viewport.height;
             await page.render({ canvasContext: ctx, viewport }).promise;
             slideImages.push(canvas.toDataURL('image/jpeg', 0.65).split(',')[1]);
+            if (pageNum === 1) {
+              const thumbScale = Math.min(0.4, 320 / viewport.width);
+              const tCanvas = document.createElement('canvas');
+              tCanvas.width = Math.round(viewport.width * thumbScale);
+              tCanvas.height = Math.round(viewport.height * thumbScale);
+              tCanvas.getContext('2d').drawImage(canvas, 0, 0, tCanvas.width, tCanvas.height);
+              var coverThumb = tCanvas.toDataURL('image/jpeg', 0.5);
+            }
           }
         }
 
@@ -1390,7 +1400,8 @@
           fileName: file.name,
           numPages: pdf.numPages,
           extractedText: fullText.trim() || '[Presentación visual]',
-          slideImages
+          slideImages,
+          coverThumb: typeof coverThumb !== 'undefined' ? coverThumb : ''
         };
         renderApp();
       } catch (err) {
@@ -1435,6 +1446,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
 
     // DEFENSA RELÁMPAGO DUAL: 2 ALUMNOS DISTINTOS × 30 SEGUNDOS CON PREGUNTAS SOBRE EL PDF E IMPACTO ±5%
     window.startSubmissionProcess = async function(taskId) {
+      if (window.appState.isStartingDefense || window.appState.isSubmittingAudit) return;
       if (window.appState.marketClosed) {
         showToast('🔔 El mercado está cerrado por el profesor.', 'error');
         return;
@@ -1461,6 +1473,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         return;
       }
 
+      window.appState.isStartingDefense = true;
+      try {
       showModal(`
         <div class="p-8 text-center">
           <div class="w-10 h-10 border-4 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
@@ -1489,6 +1503,9 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       };
 
       renderDefenseStep1Modal();
+      } finally {
+        window.appState.isStartingDefense = false;
+      }
     };
 
     function renderDefenseStep1Modal() {
@@ -1702,6 +1719,11 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
     }
 
     window.submitProjectForAudit = async function(taskId) {
+      if (window.appState.isSubmittingAudit) return;
+      window.appState.isSubmittingAudit = true;
+      const confirmBtn = document.getElementById('confirm-defense-btn');
+      if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = '⏳ Auditando...'; }
+      try {
       if (window.defenseTimerInterval) clearInterval(window.defenseTimerInterval);
       const session = window.appState.pendingDefenseSession || {};
       const def1 = session.defender1 || 'Socio 1';
@@ -1720,7 +1742,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       const effRate = getEffectiveTaskRate(task);
       const wsKey = `${team.code}_${taskId}`;
       const pdfState = window.appState.uploadedPdfState[wsKey];
-      const queriesCount = window.appState.aiQueriesUsed[wsKey] || 0;
+      const queriesCount = (team.aiQueriesByTask && team.aiQueriesByTask[taskId] !== undefined) ? team.aiQueriesByTask[taskId] : (window.appState.aiQueriesUsed[wsKey] || 0);
 
       const rivalSubs = window.appState.submissions.filter(s => s.taskId === taskId && s.teamCode !== team.code);
       let maxPlagiarism = 0;
@@ -1797,6 +1819,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         aiQueries: queriesCount,
         pdfName: pdfState.fileName,
         numPages: pdfState.numPages,
+        coverThumb: pdfState.coverThumb || '',
         content: pdfState.extractedText,
         strengths: evalResult.strengths || ['Buena estructura general de la presentación.'],
         weaknesses: evalResult.weaknesses || ['Se puede ampliar el detalle cuantitativo.'],
@@ -1877,6 +1900,9 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
           </div>
         </div>
       `);
+      } finally {
+        window.appState.isSubmittingAudit = false;
+      }
     };
 
     // VISTA 2: MIS ENTREGAS Y CORRECCIONES DETALLADAS (INCLUYE REVISIÓN DE DEFENSA ORAL)
@@ -2818,12 +2844,13 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
           ].join(';'));
         });
       } else {
-        const headers = ['Alumno/a', 'Consultora', 'Defensas Realizadas', 'Media Dividendos Socios', 'Cuota Cumplida', 'Nota Media Unidad', 'Puntos Extra C2/C5', ...standardsList.map(s => `Est. ${s}`)];
+        const headers = ['Alumno/a', 'Consultora', 'Defensas Realizadas', 'Media Dividendos Socios', 'Cuota Cumplida', 'Nota Media Unidad', 'Puntos Extra C2/C5', 'Nota Final Sugerida (Max 10)', ...standardsList.map(s => `Est. ${s}`)];
         csvLines.push(headers.join(';'));
         rowsData.forEach(r => {
           const { students, counts } = getStudentDefenseStats(r.team);
           const teamEvals = window.appState.peerEvaluations[r.team.code] || {};
           const evalValues = Object.values(teamEvals);
+          const suggestedFinal = r.globalAvg > 0 ? Math.min(10, r.globalAvg + r.extraPts) : 0;
 
           students.forEach(student => {
             const defenses = counts[student] || 0;
@@ -2835,7 +2862,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
             csvLines.push([
               `"${student}"`, `"${r.team.name}"`, defenses, avgDividend,
               r.completed >= r.minQuota ? 'SI' : `NO (${r.completed}/${r.minQuota})`,
-              fmtNum(r.globalAvg), fmtNum(r.extraPts),
+              fmtNum(r.globalAvg), fmtNum(r.extraPts), fmtNum(suggestedFinal),
               ...standardsList.map(s => fmtNum(r.stdAverages[s]))
             ].join(';'));
           });
@@ -2955,7 +2982,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
             ${criteria.map((c, idx) => `
               <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                 <div class="flex gap-2">
-                  <input type="text" id="rub-name-${idx}" value="${c.name}" class="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold" />
+                  <input type="text" id="rub-name-${idx}" value="${String(c.name || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" class="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold" />
                   <div class="flex items-center gap-1">
                     <input type="number" id="rub-weight-${idx}" value="${c.weight}" min="5" max="100" class="w-16 px-2 py-1.5 rounded-lg border border-slate-300 font-mono-num text-xs text-right" />
                     <span class="text-xs font-bold text-slate-500">%</span>
@@ -3131,11 +3158,16 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                       </button>
                     </div>
                   </div>
-                  <div class="text-[11px] text-slate-500 mb-2">
-                    Archivo: <strong>${s.pdfName}</strong> (${s.numPages} diap.) · Defendieron: <strong>${s.defenderName || 'Equipo'}</strong> (Ajuste defensa: <strong>${defPct > 0 ? '+' : ''}${defPct}%</strong>) · Hora: ${s.timestamp}
-                  </div>
-                  <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-700 mb-2">
-                    <strong>Dictamen IA:</strong> ${s.feedback}
+                  <div class="flex flex-col sm:flex-row gap-3 mb-2">
+                    ${s.coverThumb ? `<img src="${s.coverThumb}" alt="Portada ${s.pdfName}" class="w-36 h-20 object-cover rounded-xl border border-slate-200 shadow-sm shrink-0 bg-slate-100" />` : ''}
+                    <div class="flex-1 space-y-1.5">
+                      <div class="text-[11px] text-slate-500">
+                        Archivo: <strong>${s.pdfName}</strong> (${s.numPages} diap.) · Defendieron: <strong>${s.defenderName || 'Equipo'}</strong> (Ajuste defensa: <strong>${defPct > 0 ? '+' : ''}${defPct}%</strong>) · Hora: ${s.timestamp}
+                      </div>
+                      <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-700">
+                        <strong>Dictamen IA:</strong> ${s.feedback}
+                      </div>
+                    </div>
                   </div>
                   <details class="text-xs">
                     <summary class="cursor-pointer font-bold text-indigo-600 hover:text-indigo-800">Ver texto extraído del PDF y respuestas de defensa</summary>
@@ -3290,6 +3322,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
 
         // 3. Resetear Trabajos / Entregas (window.appState.submissions es un Array)
         if (section === 'deliverables' || section === 'all') {
+          teamUpdates.aiQueriesByTask = {};
           const teamSubs = (window.appState.submissions || []).filter(s => s.teamCode === teamCode);
           window.appState.submissions = (window.appState.submissions || []).filter(s => s.teamCode !== teamCode);
 
@@ -3585,6 +3618,9 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
     }
 
     window.deleteTeamAdmin = async function(teamCode) {
+      const targetTeam = window.appState.teams[teamCode];
+      if (!targetTeam) return;
+      if (!confirm(`¿Seguro que quieres eliminar definitivamente la consultora "${targetTeam.name}" (${teamCode})?`)) return;
       delete window.appState.teams[teamCode];
       if (!useLocalFallback && currentUser) {
         await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teams', teamCode));
@@ -3637,7 +3673,11 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       const team = window.appState.teams[window.appState.currentTeamCode];
       const task = window.TASKS_CATALOG.find(t => t.id === taskId);
       const wsKey = `${team.code}_${taskId}`;
-      const used = window.appState.aiQueriesUsed[wsKey] || 0;
+      const used = (team.aiQueriesByTask && team.aiQueriesByTask[taskId] !== undefined)
+        ? team.aiQueriesByTask[taskId]
+        : (window.appState.aiQueriesUsed[wsKey] || 0);
+      const nextUsed = used + 1;
+      const updatedQueriesMap = { ...(team.aiQueriesByTask || {}), [taskId]: nextUsed };
 
       if (used >= 2) {
         if (team.balance < task.aiExtraCost) {
@@ -3646,10 +3686,12 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         }
         const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         const newLedger = [{ date: nowTime, desc: `Consulta extra Director Técnico IA (${task.id})`, amount: -task.aiExtraCost, type: 'OUT' }, ...(team.ledger || [])];
-        await saveTeamUpdate(team.code, { balance: team.balance - task.aiExtraCost, ledger: newLedger });
+        await saveTeamUpdate(team.code, { balance: team.balance - task.aiExtraCost, ledger: newLedger, aiQueriesByTask: updatedQueriesMap });
+      } else {
+        await saveTeamUpdate(team.code, { aiQueriesByTask: updatedQueriesMap });
       }
 
-      window.appState.aiQueriesUsed[wsKey] = used + 1;
+      window.appState.aiQueriesUsed[wsKey] = nextUsed;
       const prevHistory = window.appState.chatHistory[wsKey] || [];
       window.appState.chatHistory[wsKey] = [...prevHistory, { role: 'user', text: question }];
       input.value = '';
