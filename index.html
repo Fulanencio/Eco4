@@ -3245,49 +3245,118 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       renderApp();
     };
 
-    // PANEL PROFESOR: EQUIPOS (CON REINICIO DE DIVIDENDOS Y CAJA), CONFIGURACIÓN API GEMINI Y BOLETÍN
-    let isResettingEconomyAdmin = false;
-    async function resetTeamEconomyAdmin(teamCode = null) {
-      if (isResettingEconomyAdmin) return;
+    // PANEL PROFESOR: EQUIPOS (CON REINICIO MODULAR DE CAJA, LOGOTIPO, TRABAJOS Y DIVIDENDOS), CONFIGURACIÓN API GEMINI Y BOLETÍN
+    let isResettingSectionAdmin = false;
+
+    window.resetTeamSectionAdmin = async function(teamCode, section, skipConfirm = false) {
+      if (isResettingSectionAdmin && !skipConfirm) return;
+      const team = window.appState.teams[teamCode];
+      if (!team) return;
+
       const INITIAL_CAPITAL = 100000;
-      const msg = teamCode
-        ? `¿Reiniciar la caja de ${teamCode} a ${formatCurrency(INITIAL_CAPITAL)} y borrar su extracto de movimientos?`
-        : `¿Reiniciar la caja de TODOS los equipos a ${formatCurrency(INITIAL_CAPITAL)} y borrar todos los extractos de prueba?`;
-      if (!confirm(msg)) return;
+      const labels = {
+        economy: `la CAJA de "${team.name}" a 100.000 € (borrando su extracto)`,
+        logo: `el LOGOTIPO y tasación visual IA de "${team.name}"`,
+        deliverables: `TODOS LOS TRABAJOS / ENTREGAS y correcciones de "${team.name}"`,
+        dividends: `los votos de DIVIDENDOS de "${team.name}"`,
+        all: `TODO el progreso (Caja a 100.000 €, Logotipo, Trabajos y Dividendos) de "${team.name}"`
+      };
 
-      isResettingEconomyAdmin = true;
+      if (!skipConfirm && !confirm(`¿Seguro que quieres resetear ${labels[section]}?`)) return;
+
+      isResettingSectionAdmin = true;
       try {
-        const codes = teamCode ? [teamCode] : Object.keys(window.appState.teams || {});
         const nowStr = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+        const teamUpdates = {};
 
-        for (const code of codes) {
-          const team = window.appState.teams[code];
-          if (!team) continue;
+        // 1. Resetear Caja y Extracto
+        if (section === 'economy' || section === 'all') {
           const cleanLedger = [{
-            id: `init-${code}-${Date.now()}`,
+            id: `init-${teamCode}-${Date.now()}`,
             desc: 'Capital inicial corporativo',
             amount: INITIAL_CAPITAL,
             date: nowStr
           }];
           team.balance = INITIAL_CAPITAL;
           team.ledger = cleanLedger;
+          teamUpdates.balance = INITIAL_CAPITAL;
+          teamUpdates.ledger = cleanLedger;
+        }
 
-          if (typeof saveTeamToFirestore === 'function') {
-            await saveTeamToFirestore(code);
-          } else if (window.db && window.doc && window.updateDoc) {
-            const ref = window.doc(window.db, 'artifacts', appId, 'public', 'data', 'teams', code);
-            await window.updateDoc(ref, { balance: INITIAL_CAPITAL, ledger: cleanLedger });
+        // 2. Resetear Logotipo
+        if (section === 'logo' || section === 'all') {
+          const cleanLogo = { configured: false, imageUrl: '', colors: 1, texts: 1, shapes: 1, cost: 0, auditNote: '' };
+          team.logoConfig = cleanLogo;
+          teamUpdates.logoConfig = cleanLogo;
+        }
+
+        // 3. Resetear Trabajos / Entregas
+        if (section === 'deliverables' || section === 'all') {
+          if (team.submissions) { team.submissions = {}; teamUpdates.submissions = {}; }
+          if (team.tasks) { team.tasks = {}; teamUpdates.tasks = {}; }
+          if (team.deliverables) { team.deliverables = {}; teamUpdates.deliverables = {}; }
+
+          if (window.appState.submissions) {
+            if (window.appState.submissions[teamCode]) {
+              delete window.appState.submissions[teamCode];
+            }
+            Object.keys(window.appState.submissions).forEach(k => {
+              if (k.startsWith(teamCode + '_') || window.appState.submissions[k]?.teamCode === teamCode) {
+                delete window.appState.submissions[k];
+                if (window.db && window.doc && window.deleteDoc) {
+                  window.deleteDoc(window.doc(window.db, 'artifacts', appId, 'public', 'data', 'submissions', k)).catch(() => {});
+                }
+              }
+            });
           }
         }
-        if (typeof renderApp === 'function') renderApp();
-        alert('Saldos y extractos reiniciados a 100.000 € correctamente.');
+
+        // 4. Resetear Dividendos
+        if (section === 'dividends' || section === 'all') {
+          if (window.appState.peerEvaluations) {
+            delete window.appState.peerEvaluations[teamCode];
+          }
+          if (window.db && window.doc && window.deleteDoc) {
+            await window.deleteDoc(window.doc(window.db, 'artifacts', appId, 'public', 'data', 'peerEvaluations', teamCode)).catch(() => {});
+          }
+        }
+
+        // Guardar cambios del equipo en Firestore
+        if (Object.keys(teamUpdates).length > 0) {
+          if (typeof saveTeamToFirestore === 'function') {
+            await saveTeamToFirestore(teamCode);
+          } else if (window.db && window.doc && window.updateDoc) {
+            const ref = window.doc(window.db, 'artifacts', appId, 'public', 'data', 'teams', teamCode);
+            await window.updateDoc(ref, teamUpdates);
+          }
+        }
+
+        if (!skipConfirm) {
+          if (typeof renderApp === 'function') renderApp();
+          alert('Reseteo aplicado correctamente.');
+        }
       } catch (err) {
-        console.error('Error al resetear economía:', err);
-        alert('Error al resetear: ' + err.message);
+        console.error('Error al resetear:', err);
+        if (!skipConfirm) alert('Error al resetear: ' + err.message);
       } finally {
-        isResettingEconomyAdmin = false;
+        if (!skipConfirm) isResettingSectionAdmin = false;
       }
-    }
+    };
+
+    window.resetAllTeamsEconomyAdmin = async function() {
+      if (isResettingSectionAdmin) return;
+      if (!confirm('¿Reiniciar la CAJA de TODOS los equipos a 100.000 € y borrar todos los extractos de prueba?')) return;
+      isResettingSectionAdmin = true;
+      try {
+        for (const code of Object.keys(window.appState.teams || {})) {
+          await window.resetTeamSectionAdmin(code, 'economy', true);
+        }
+        if (typeof renderApp === 'function') renderApp();
+        alert('Cajas y extractos de todos los equipos reiniciados a 100.000 €.');
+      } finally {
+        isResettingSectionAdmin = false;
+      }
+    };
 
     function renderTeacherTeamsView() {
       const teams = Object.values(window.appState.teams).sort((a, b) => a.code.localeCompare(b.code));
@@ -3300,10 +3369,10 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
               <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div>
                   <h2 class="text-lg font-bold text-slate-900">Consultoras Registradas (${teams.length})</h2>
-                  <p class="text-xs text-slate-500">Gestiona los grupos, integrantes, tarjetas secretas y reinicio de reparto de dividendos o caja.</p>
+                  <p class="text-xs text-slate-500">Gestiona los grupos, integrantes y resetea por separado caja, logotipo, trabajos o dividendos.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" onclick="resetTeamEconomyAdmin()" class="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition">
+                  <button type="button" onclick="window.resetAllTeamsEconomyAdmin()" class="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition">
                     💶 Resetear Caja (Todos)
                   </button>
                   <button type="button" onclick="openPrintableCardsModal()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">
@@ -3312,35 +3381,55 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                 </div>
               </div>
 
-              <div class="space-y-2.5 mb-5">
+              <div class="space-y-3 mb-5">
                 ${teams.map(t => {
                   const votedCount = Object.keys(window.appState.peerEvaluations[t.code] || {}).length;
                   const studentsCount = getTeamStudentList(t).length;
+                  const hasLogo = Boolean(t.logoConfig?.configured || t.logoConfig?.imageUrl);
                   return `
-                    <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div>
-                        <div class="flex items-center gap-2">
-                          <span class="font-mono-num font-extrabold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">${t.code}</span>
-                          <strong class="text-slate-900">${t.name}</strong>
-                          <span class="font-mono-num text-[10px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
-                            Dividendos: ${votedCount}/${studentsCount}
-                          </span>
+                    <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div class="flex items-center gap-2">
+                            <span class="font-mono-num font-extrabold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">${t.code}</span>
+                            <strong class="text-slate-900">${t.name}</strong>
+                            <span class="font-mono-num text-[10px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                              Dividendos: ${votedCount}/${studentsCount}
+                            </span>
+                          </div>
+                          <p class="text-[11px] text-slate-500 mt-1">${t.members} socios: ${t.studentNames || 'Sin nombres'}</p>
                         </div>
-                        <p class="text-[11px] text-slate-500 mt-1">${t.members} socios: ${t.studentNames || 'Sin nombres'}</p>
+                        <span class="font-mono-num font-extrabold text-sm text-slate-900">${formatCurrency(t.balance)}</span>
                       </div>
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="font-mono-num font-bold text-slate-800 mr-1">${formatCurrency(t.balance)}</span>
-                        <button type="button" onclick="resetTeamEconomyAdmin('${t.code}')"
+
+                      <div class="pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-1.5">
+                        <span class="text-[10px] font-bold uppercase text-slate-400 mr-1">Resetear:</span>
+                        <button type="button" onclick="window.resetTeamSectionAdmin('${t.code}', 'economy')"
                           title="Reiniciar saldo a 100.000 € y limpiar extracto de este grupo"
-                          class="px-2.5 py-1 rounded-lg font-bold transition bg-amber-100 hover:bg-amber-200 text-amber-900">
-                          💶 Reset Caja
+                          class="px-2 py-1 rounded-lg font-bold transition bg-amber-100 hover:bg-amber-200 text-amber-900">
+                          💶 Caja (100k)
+                        </button>
+                        <button type="button" onclick="window.resetTeamSectionAdmin('${t.code}', 'logo')"
+                          title="Borrar logotipo y tasación IA de este grupo"
+                          class="px-2 py-1 rounded-lg font-bold transition ${hasLogo ? 'bg-sky-100 hover:bg-sky-200 text-sky-900' : 'bg-slate-100 hover:bg-slate-200 text-slate-600'}">
+                          🎨 Logotipo
+                        </button>
+                        <button type="button" onclick="window.resetTeamSectionAdmin('${t.code}', 'deliverables')"
+                          title="Borrar trabajos entregados y correcciones de este grupo"
+                          class="px-2 py-1 rounded-lg font-bold transition bg-purple-100 hover:bg-purple-200 text-purple-900">
+                          📄 Trabajos
                         </button>
                         <button type="button" onclick="resetTeamDividendsAdmin('${t.code}')" ${votedCount === 0 ? 'disabled' : ''}
                           title="Reiniciar votos de reparto de dividendos de este grupo"
-                          class="px-2.5 py-1 rounded-lg font-bold transition ${votedCount > 0 ? 'bg-indigo-100 hover:bg-indigo-200 text-indigo-800' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}">
-                          🔄 Reiniciar Dividendos
+                          class="px-2 py-1 rounded-lg font-bold transition ${votedCount > 0 ? 'bg-indigo-100 hover:bg-indigo-200 text-indigo-800' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}">
+                          🔄 Dividendos
                         </button>
-                        <button type="button" onclick="deleteTeamAdmin('${t.code}')" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold">
+                        <button type="button" onclick="window.resetTeamSectionAdmin('${t.code}', 'all')"
+                          title="Resetear todo el progreso de este equipo"
+                          class="px-2 py-1 rounded-lg font-bold transition bg-slate-200 hover:bg-slate-300 text-slate-800">
+                          🧹 Todo
+                        </button>
+                        <button type="button" onclick="deleteTeamAdmin('${t.code}')" class="ml-auto px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold">
                           Eliminar
                         </button>
                       </div>
