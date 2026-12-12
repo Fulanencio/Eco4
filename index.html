@@ -2327,7 +2327,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       const team = window.appState.teams[window.appState.currentTeamCode];
       const students = getTeamStudentList(team);
       const teamEvals = window.appState.peerEvaluations[team.code] || {};
-      const votedNames = Object.keys(teamEvals);
+      const votedNames = Object.keys(teamEvals).filter(k => k !== '_history');
       const pendingStudents = students.filter(s => !votedNames.includes(s));
 
       if (pendingStudents.length === 0) {
@@ -2457,7 +2457,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
 
       const existingTeamEvals = window.appState.peerEvaluations[team.code] || {};
       if (existingTeamEvals[evaluator]) {
-        showToast(`${evaluator} ya ha registrado su reparto de dividendos anteriormente.`, 'error');
+        showToast(`${evaluator} ya ha registrado su reparto de dividendos hoy.`, 'error');
         renderApp();
         return;
       }
@@ -2485,7 +2485,15 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         return;
       }
 
-      const currentTeamEvals = { ...existingTeamEvals, [evaluator]: shares };
+      const prevHistory = Array.isArray(existingTeamEvals._history) ? existingTeamEvals._history : [];
+      const dateStr = new Date().toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const newEntry = { date: dateStr, evaluator, shares, createdAt: Date.now() };
+
+      const currentTeamEvals = {
+        ...existingTeamEvals,
+        [evaluator]: shares,
+        _history: [...prevHistory, newEntry]
+      };
       window.appState.peerEvaluations[team.code] = currentTeamEvals;
 
       if (!useLocalFallback && currentUser) {
@@ -2497,12 +2505,12 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         actionType: 'REPARTO_DIVIDENDOS',
         teamCode: team.code,
         teamName: team.name,
-        summary: `Co-evaluación registrada por ${evaluator}`,
+        summary: `Co-evaluación (${dateStr}) registrada por ${evaluator}`,
         details: `Reparto de 100 pts: ${shareSummary}.`,
         amountDelta: 0,
         balanceAfter: team.balance
       });
-      showToast(`Co-evaluación de ${evaluator} registrada y cerrada correctamente.`, 'success');
+      showToast(`Co-evaluación de ${evaluator} registrada y acumulada correctamente.`, 'success');
       renderApp();
     };
 
@@ -3163,7 +3171,9 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         rowsData.forEach(r => {
           const { students, counts } = getStudentDefenseStats(r.team);
           const teamEvals = window.appState.peerEvaluations[r.team.code] || {};
-          const evalValues = Object.values(teamEvals);
+          const evalValues = Array.isArray(teamEvals._history) && teamEvals._history.length > 0
+            ? teamEvals._history.map(h => h.shares || {})
+            : Object.entries(teamEvals).filter(([k]) => k !== '_history').map(([, v]) => v);
           const suggestedFinal = r.globalAvg > 0 ? Math.min(10, r.globalAvg + r.extraPts) : 0;
 
           students.forEach(student => {
@@ -3995,7 +4005,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
 
               <div class="space-y-3 mb-5">
                 ${teams.map(t => {
-                  const votedCount = Object.keys(window.appState.peerEvaluations[t.code] || {}).length;
+                  const votedCount = Object.keys(window.appState.peerEvaluations[t.code] || {}).filter(k => k !== '_history').length;
                   const studentsCount = getTeamStudentList(t).length;
                   const hasLogo = Boolean(t.logoConfig?.configured || t.logoConfig?.imageUrl);
                   return `
@@ -4680,6 +4690,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
       return { num, code };
     }
 
+    let isRecordingClosure = false;
+
     async function logAuditAction(entry) {
       const { num, code } = getCurrentSessionInfo();
       const now = Date.now();
@@ -4706,8 +4718,9 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
         score: entry.score !== undefined && entry.score !== null ? Number(entry.score) : null
       };
 
-      window.appState.auditLogs = [logObj, ...(window.appState.auditLogs || [])];
-      if (!useLocalFallback && currentUser) {
+      if (useLocalFallback || !currentUser) {
+        window.appState.auditLogs = [logObj, ...(window.appState.auditLogs || [])];
+      } else {
         try {
           await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'audit_logs', logObj.id), logObj);
         } catch (err) {
@@ -4718,6 +4731,15 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
     }
 
     async function recordMarketClosureSnapshot(sessionNum, sessionCode) {
+      // Evitar códigos duplicados si ya existe un cierre registrado para este mismo sessionCode
+      const existingSessions = window.appState.marketSessions || [];
+      if (existingSessions.some(s => s.sessionCode === sessionCode)) {
+        const maxNum = existingSessions.reduce((m, s) => Math.max(m, Number(s.sessionNum) || 0), Number(sessionNum) || 0);
+        sessionNum = maxNum + 1;
+        sessionCode = `SES-${String(sessionNum).padStart(2, '0')}`;
+        window.appState.marketSessionNumber = sessionNum;
+      }
+
       const now = Date.now();
       const dateObj = new Date(now);
       const dateStr = dateObj.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
@@ -4769,7 +4791,15 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
         teamSnapshots
       };
 
-      window.appState.marketSessions = [closureDoc, ...(window.appState.marketSessions || [])];
+      if (useLocalFallback || !currentUser) {
+        window.appState.marketSessions = [closureDoc, ...(window.appState.marketSessions || [])];
+      } else {
+        try {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'market_sessions', closureDoc.id), closureDoc);
+        } catch (err) {
+          console.warn('No se pudo guardar market_sessions:', err.message);
+        }
+      }
 
       await logAuditAction({
         category: 'MERCADO',
@@ -4782,14 +4812,6 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
         details: `Instantánea oficial contabilizada con ${teamSnapshots.length} equipos y ${sessionActionsCount} operaciones previas en la sesión.`,
         amountDelta: 0
       });
-
-      if (!useLocalFallback && currentUser) {
-        try {
-          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'market_sessions', closureDoc.id), closureDoc);
-        } catch (err) {
-          console.warn('No se pudo guardar market_sessions:', err.message);
-        }
-      }
     }
 
     function getUnifiedAuditRecords() {
@@ -4876,10 +4898,197 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
     };
 
     window.manualRecordSessionSnapshot = async function() {
-      const { num, code } = getCurrentSessionInfo();
-      await recordMarketClosureSnapshot(num, code);
-      showToast(`📸 Instantánea de cierre ${code} contabilizada manualmente.`, 'success');
+      if (isRecordingClosure) return;
+      isRecordingClosure = true;
+      try {
+        const { num, code } = getCurrentSessionInfo();
+        await recordMarketClosureSnapshot(num, code);
+
+        // Incrementar el código de sesión para que el próximo cierre tenga un código único
+        const nextNum = (Number(window.appState.marketSessionNumber) || num) + 1;
+        const nextCode = `SES-${String(nextNum).padStart(2, '0')}`;
+        window.appState.marketSessionNumber = nextNum;
+
+        if (!useLocalFallback && currentUser) {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), {
+            marketSessionNumber: nextNum
+          }, { merge: true });
+        }
+
+        showToast(`📸 Cierre ${code} contabilizado. Siguiente sesión: ${nextCode}.`, 'success');
+        renderApp();
+      } finally {
+        isRecordingClosure = false;
+      }
+    };
+
+    function computeAccumulatedDividendsSummary() {
+      const teams = Object.values(window.appState.teams || {}).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+      const rows = [];
+
+      teams.forEach(team => {
+        const students = getTeamStudentList(team);
+        const teamEvals = window.appState.peerEvaluations[team.code] || {};
+        let entries = Array.isArray(teamEvals._history) ? teamEvals._history : [];
+        if (entries.length === 0) {
+          entries = Object.entries(teamEvals)
+            .filter(([k]) => k !== '_history')
+            .map(([evaluator, shares]) => ({ date: 'Actual', evaluator, shares }));
+        }
+
+        const uniqueDays = new Set(entries.map(e => e.date)).size;
+
+        students.forEach(student => {
+          const receivedVotes = entries
+            .map(e => Number(e.shares?.[student]))
+            .filter(v => !Number.isNaN(v));
+
+          const avgDividend = receivedVotes.length > 0
+            ? receivedVotes.reduce((acc, v) => acc + v, 0) / receivedVotes.length
+            : null;
+
+          const idealShare = 100 / Math.max(1, students.length);
+          const coefEquidad = avgDividend !== null ? (avgDividend / idealShare) : null;
+
+          rows.push({
+            teamCode: team.code,
+            teamName: team.name,
+            student,
+            daysCount: uniqueDays,
+            votesCount: receivedVotes.length,
+            avgDividend,
+            coefEquidad
+          });
+        });
+      });
+
+      return rows;
+    }
+
+    window.startNewDividendDayAllTeams = async function() {
+      if (!confirm('¿Abrir una NUEVA JORNADA de votación de dividendos para todos los equipos?\n\nLos votos anteriores quedan acumulados en el historial para calcular la media final, y los alumnos podrán volver a votar hoy.')) return;
+
+      for (const [teamCode, evalObj] of Object.entries(window.appState.peerEvaluations || {})) {
+        const prevHistory = Array.isArray(evalObj._history) ? evalObj._history : [];
+        const legacyEntries = prevHistory.length === 0
+          ? Object.entries(evalObj)
+              .filter(([k]) => k !== '_history')
+              .map(([evaluator, shares]) => ({ date: 'Jornada previa', evaluator, shares, createdAt: Date.now() }))
+          : [];
+
+        const updated = { _history: [...prevHistory, ...legacyEntries] };
+        window.appState.peerEvaluations[teamCode] = updated;
+
+        if (!useLocalFallback && currentUser) {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', teamCode), updated);
+        }
+      }
+      showToast('📅 Nueva jornada de reparto de dividendos habilitada. El historial anterior sigue acumulado.', 'success');
       renderApp();
+    };
+
+    window.clearAllAuditHistoryAndClosures = async function() {
+      if (!confirm('⚠️ ¿ELIMINAR TODOS LOS REGISTROS DE ESTA PESTAÑA?\n\nSe borrarán todos los cierres de mercado (SES-XX) y el historial de operaciones de prueba, reiniciando el contador a SES-01.')) return;
+
+      const sessionIds = (window.appState.marketSessions || []).map(s => s.id).filter(Boolean);
+      const logIds = (window.appState.auditLogs || []).map(l => l.id).filter(Boolean);
+
+      window.appState.marketSessions = [];
+      window.appState.auditLogs = [];
+      window.appState.marketSessionNumber = 1;
+      window.appState.auditFilterSession = 'ALL';
+      window.appState.auditFilterTeam = 'ALL';
+      window.appState.auditFilterCategory = 'ALL';
+      window.appState.auditSearchText = '';
+
+      if (!useLocalFallback && currentUser) {
+        try {
+          for (const id of sessionIds) {
+            await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'market_sessions', id));
+          }
+          for (const id of logIds) {
+            await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'audit_logs', id));
+          }
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), {
+            marketSessionNumber: 1
+          }, { merge: true });
+        } catch (err) {
+          console.error('Error eliminando registros en Firestore:', err);
+          showToast('Error al borrar algunos registros en Firebase.', 'error');
+        }
+      }
+
+      showToast('🗑️ Todos los cierres y registros de historial han sido eliminados (reiniciado a SES-01).', 'success');
+      renderApp();
+    };
+
+    window.exportDividendsSummaryExcel = function() {
+      if (!window.XLSX) { showToast('Librería Excel no disponible.', 'error'); return; }
+      const divRows = computeAccumulatedDividendsSummary();
+      const wb = window.XLSX.utils.book_new();
+
+      const sheetData = divRows.map(r => ({
+        'Consultora': r.teamName,
+        'Código': r.teamCode,
+        'Alumno/a': r.student,
+        'Jornadas Acumuladas': r.daysCount,
+        'Votos Recibidos': r.votesCount,
+        'Media Dividendos (pts/100)': r.avgDividend !== null ? Number(r.avgDividend.toFixed(2)) : '',
+        'Factor Equidad (1.00 = Media)': r.coefEquidad !== null ? Number(r.coefEquidad.toFixed(2)) : ''
+      }));
+
+      const ws = window.XLSX.utils.json_to_sheet(sheetData.length ? sheetData : [{ 'Info': 'Sin datos de dividendos' }]);
+      ws['!cols'] = [{ wch: 24 }, { wch: 14 }, { wch: 26 }, { wch: 20 }, { wch: 16 }, { wch: 24 }, { wch: 26 }];
+      window.XLSX.utils.book_append_sheet(wb, ws, 'Media_Dividendos');
+
+      const d = new Date().toISOString().slice(0, 10);
+      window.XLSX.writeFile(wb, `EcoConsultora_Media_Dividendos_${d}.xlsx`);
+      showToast('📊 Excel de media de dividendos descargado.', 'success');
+    };
+
+    window.exportDividendsSummaryPdf = function() {
+      if (!window.jspdf || !window.jspdf.jsPDF) { showToast('Librería PDF no disponible.', 'error'); return; }
+      const { jsPDF } = window.jspdf;
+      const docPdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const divRows = computeAccumulatedDividendsSummary();
+      const nowStr = new Date().toLocaleString('es-ES');
+
+      docPdf.setFillColor(15, 23, 42);
+      docPdf.rect(0, 0, 210, 24, 'F');
+      docPdf.setTextColor(52, 211, 153);
+      docPdf.setFontSize(9);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.text('ECOCONSULTORA SAN JERONIMO · CULTURA CIENTIFICA 4º ESO', 14, 9);
+
+      docPdf.setTextColor(255, 255, 255);
+      docPdf.setFontSize(13);
+      docPdf.text('Informe Acumulado de Media de Dividendos por Alumno', 14, 17);
+
+      docPdf.setFontSize(8);
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setTextColor(203, 213, 225);
+      docPdf.text(`Generado: ${nowStr}`, 196, 17, { align: 'right' });
+
+      docPdf.autoTable({
+        startY: 30,
+        head: [['Consultora', 'Alumno/a', 'Jornadas', 'Votos', 'Media Dividendos', 'Factor Equidad']],
+        body: divRows.map(r => [
+          r.teamName,
+          r.student,
+          String(r.daysCount),
+          String(r.votesCount),
+          r.avgDividend !== null ? `${r.avgDividend.toFixed(2)} pts` : 'Sin votos',
+          r.coefEquidad !== null ? `${r.coefEquidad.toFixed(2)}x` : '-'
+        ]),
+        styles: { fontSize: 8.5, cellPadding: 2.5 },
+        headStyles: { fillColor: [67, 56, 202], textColor: 255, fontStyle: 'bold' },
+        alternateRowStyles: { fillColor: [248, 250, 252] },
+        margin: { left: 14, right: 14 }
+      });
+
+      const d = new Date().toISOString().slice(0, 10);
+      docPdf.save(`EcoConsultora_Media_Dividendos_${d}.pdf`);
+      showToast('📄 PDF de media de dividendos descargado.', 'success');
     };
 
     function getCategoryBadgeHtml(cat) {
@@ -4901,6 +5110,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
       const sessions = window.appState.marketSessions || [];
       const allRecords = getUnifiedAuditRecords();
       const filteredRecords = getFilteredAuditRecords();
+      const dividendsSummary = computeAccumulatedDividendsSummary();
       const teams = Object.values(window.appState.teams || {}).sort((a, b) => a.name.localeCompare(b.name, 'es'));
 
       const sessionCodesSet = new Set([curSessCode]);
@@ -4932,6 +5142,59 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
               <button type="button" onclick="exportAuditHistoryExcel('GLOBAL')" class="px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold shadow-sm">📚 Excel (.xlsx) Completo (Sesiones y Equipos)</button>
               <button type="button" onclick="exportAuditHistoryPdf('FILTERED')" class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold shadow-sm">📄 PDF Vista Actual</button>
               <button type="button" onclick="exportAuditHistoryPdf('GLOBAL')" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">🖨️ PDF Informe Global</button>
+              <button type="button" onclick="clearAllAuditHistoryAndClosures()" class="px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-extrabold shadow-sm">🗑️ Vaciar Registros y Cierres</button>
+            </div>
+          </div>
+
+          <!-- MEDIA ACUMULADA DE DIVIDENDOS POR ALUMNO -->
+          <div class="bg-white rounded-2xl p-5 border border-indigo-200 shadow-sm space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 class="text-base font-extrabold text-slate-900">🤝 Media Acumulada de Dividendos por Alumno (Para Notas Finales)</h2>
+                <p class="text-xs text-slate-500">Cada día que los alumnos reparten dividendos se acumula aquí y se recalcula su media automática (sobre 100 pts) y su factor de equidad.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs shrink-0">
+                <button type="button" onclick="startNewDividendDayAllTeams()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold shadow-sm">
+                  📅 Abrir Nueva Jornada de Dividendos
+                </button>
+                <button type="button" onclick="exportDividendsSummaryExcel()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm">
+                  📥 Excel Dividendos (.xlsx)
+                </button>
+                <button type="button" onclick="exportDividendsSummaryPdf()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold shadow-sm">
+                  📄 PDF Dividendos
+                </button>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto border border-slate-200 rounded-2xl">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="bg-indigo-950 text-white text-[11px] uppercase tracking-wider">
+                    <th class="py-2.5 px-3">Consultora</th>
+                    <th class="py-2.5 px-3">Alumno/a</th>
+                    <th class="py-2.5 px-3 text-center">Jornadas</th>
+                    <th class="py-2.5 px-3 text-center">Votos Recibidos</th>
+                    <th class="py-2.5 px-3 text-right">Media Dividendos</th>
+                    <th class="py-2.5 px-3 text-right">Factor Equidad</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${dividendsSummary.map(r => `
+                    <tr class="hover:bg-indigo-50/40">
+                      <td class="py-2.5 px-3 font-bold text-slate-800">${r.teamName}</td>
+                      <td class="py-2.5 px-3 font-semibold text-slate-900">${r.student}</td>
+                      <td class="py-2.5 px-3 text-center font-mono-num">${r.daysCount}</td>
+                      <td class="py-2.5 px-3 text-center font-mono-num">${r.votesCount}</td>
+                      <td class="py-2.5 px-3 text-right font-mono-num font-extrabold text-indigo-700">
+                        ${r.avgDividend !== null ? `${r.avgDividend.toFixed(2)} pts` : '<span class="text-slate-400 font-normal">Sin votos</span>'}
+                      </td>
+                      <td class="py-2.5 px-3 text-right font-mono-num font-bold ${r.coefEquidad >= 1 ? 'text-emerald-600' : r.coefEquidad !== null ? 'text-amber-600' : 'text-slate-400'}">
+                        ${r.coefEquidad !== null ? `${r.coefEquidad.toFixed(2)}x` : '—'}
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
             </div>
           </div>
 
@@ -4939,7 +5202,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
             <h2 class="text-base font-bold text-slate-900 mb-3">🔔 Cierres de Mercado Contabilizados (${sessions.length})</h2>
             ${sessions.length === 0 ? `
               <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
-                Aún no se ha registrado ningún cierre de mercado. Cuando pulses <strong>"🟢 Mercado Abierto (Tocar Campana)"</strong> arriba a la derecha, quedará contabilizado aquí automáticamente con su código de sesión.
+                Aún no se ha registrado ningún cierre de mercado. Cuando pulses <strong>"🟢 Mercado Abierto (Tocar Campana)"</strong> arriba a la derecha o <strong>"📸 Contabilizar Corte"</strong>, quedará contabilizado aquí automáticamente con su código de sesión.
               </div>
             ` : `
               <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
