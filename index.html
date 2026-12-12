@@ -6,6 +6,9 @@
   <title>EcoConsultora 4º ESO - San Jerónimo (Unidad 3)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
   <style>
     body { font-family: 'Plus Jakarta Sans', sans-serif; }
@@ -172,7 +175,7 @@
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
 
-    const APP_BUILD_VERSION = 'v4.3 · Auditoría IA & Defensa';
+    const APP_BUILD_VERSION = 'v4.4 · Auditoría IA, Defensa & Registro Sesiones';
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'ecoconsultora-sj-4eso-v2';
     const firebaseClientKey = ["AIza", "SyD9h6LF5c", "SEv4PubK7wmi", "bJwLoEVc5LDFs"].join("");
     const firebaseConfig = {
@@ -289,6 +292,14 @@
       customRubrics: {},
       protocolEvents: [],
       peerEvaluations: {},
+      sessions: [],
+      currentSessionNumber: 1,
+      currentSessionStartedAt: Date.now(),
+      activityLogs: [],
+      logFilterSession: 'ALL',
+      logFilterTeam: 'ALL',
+      logFilterType: 'ALL',
+      logSearchQuery: '',
       activeTaskWorkspace: null,
       selectedMySubId: null,
       rubricFilterLevel: 'ALL',
@@ -745,7 +756,10 @@
         for (const sub of INITIAL_SUBMISSIONS) {
           await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', sub.id), sub);
         }
-        await setDoc(metaRef, { createdAt: Date.now(), teacherCode: 'PROFE-SJ', geminiApiKey: '', marketClosed: false, flashTaskId: null });
+        const nowTs = Date.now();
+        await setDoc(metaRef, { createdAt: nowTs, teacherCode: 'PROFE-SJ', geminiApiKey: '', marketClosed: false, flashTaskId: null, currentSessionNumber: 1, currentSessionStartedAt: nowTs });
+        window.appState.currentSessionNumber = 1;
+        window.appState.currentSessionStartedAt = nowTs;
       } else {
         const d = metaSnap.data() || {};
         if (d.teacherCode) window.appState.teacherSecretCode = d.teacherCode;
@@ -753,6 +767,8 @@
         window.appState.marketClosed = Boolean(d.marketClosed);
         window.appState.bulletinBannerVisible = d.bulletinBannerVisible !== undefined ? Boolean(d.bulletinBannerVisible) : true;
         window.appState.flashTaskId = d.flashTaskId || null;
+        window.appState.currentSessionNumber = Number(d.currentSessionNumber) || 1;
+        window.appState.currentSessionStartedAt = Number(d.currentSessionStartedAt) || Number(d.createdAt) || Date.now();
       }
     }
 
@@ -804,6 +820,22 @@
         updateEventBanner();
       }, (err) => console.error(err));
 
+      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'sessions'), (snap) => {
+        const list = [];
+        snap.forEach(d => list.push(d.data()));
+        list.sort((a, b) => (Number(b.sessionNumber) || 0) - (Number(a.sessionNumber) || 0));
+        window.appState.sessions = list;
+        if (window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'logs') renderApp();
+      }, (err) => console.error(err));
+
+      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'activity_logs'), (snap) => {
+        const list = [];
+        snap.forEach(d => list.push(d.data()));
+        list.sort((a, b) => (Number(b.timestampMs) || 0) - (Number(a.timestampMs) || 0));
+        window.appState.activityLogs = list;
+        if (window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'logs') renderApp();
+      }, (err) => console.error(err));
+
       onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), (snap) => {
         if (snap.exists()) {
           const d = snap.data() || {};
@@ -815,6 +847,8 @@
           window.appState.marketClosed = Boolean(d.marketClosed);
           window.appState.bulletinBannerVisible = d.bulletinBannerVisible !== undefined ? Boolean(d.bulletinBannerVisible) : true;
           window.appState.flashTaskId = d.flashTaskId || null;
+          if (d.currentSessionNumber) window.appState.currentSessionNumber = Number(d.currentSessionNumber);
+          if (d.currentSessionStartedAt) window.appState.currentSessionStartedAt = Number(d.currentSessionStartedAt);
           updateMarketClosedBanner();
           updateFlashTaskBanner();
           updateEventBanner();
@@ -857,6 +891,12 @@
       if (!useLocalFallback && currentUser) {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { marketClosed: nextState }, { merge: true });
       }
+      await logActivityEvent({
+        actionType: 'MERCADO',
+        actionLabel: nextState ? 'Cierre de Bolsa' : 'Apertura de Bolsa',
+        summary: nextState ? 'Campana de cierre tocada: entregas bloqueadas' : 'Bolsa reabierta para nuevas entregas',
+        details: 'Control global del mercado por el Ministerio'
+      });
       showToast(nextState ? '🔔 Campana de cierre tocada: nuevas entregas bloqueadas.' : '🟢 Mercado reabierto: los equipos pueden volver a entregar.', nextState ? 'warning' : 'success');
       renderApp();
     };
@@ -868,6 +908,14 @@
       if (!useLocalFallback && currentUser) {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { flashTaskId: cleanId }, { merge: true });
       }
+      const fTask = window.TASKS_CATALOG.find(t => t.id === cleanId);
+      await logActivityEvent({
+        actionType: 'MERCADO',
+        actionLabel: cleanId ? 'Encargo Urgente x2' : 'Fin Encargo Urgente',
+        taskId: cleanId || '',
+        summary: cleanId ? `Activado encargo urgente ${cleanId} (${fTask?.title || ''})` : 'Desactivado encargo urgente flash x2',
+        details: cleanId ? `Tarifa duplicada a ${formatCurrency((fTask?.rate || 0) * 2)}/pto` : ''
+      });
       showToast(cleanId ? `⚡ Encargo Urgente ${cleanId} activado con tarifa x2.` : 'Encargo urgente desactivado.', 'info');
       renderApp();
     };
@@ -889,6 +937,111 @@
       window.appState.submissions.push(subObj);
       if (!useLocalFallback && currentUser) {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', subObj.id), subObj);
+      }
+    }
+
+    function getActiveSessionInfo() {
+      const num = Number(window.appState.currentSessionNumber) || 1;
+      const startedAt = Number(window.appState.currentSessionStartedAt) || Date.now();
+      const dateStr = new Date(startedAt).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      return {
+        sessionId: `session-${num}`,
+        sessionNumber: num,
+        sessionLabel: `Sesión ${num} (${dateStr}) · En curso`
+      };
+    }
+
+    async function logActivityEvent({ actionType, actionLabel, teamCode = 'MINISTERIO', teamName = 'Ministerio / Global', taskId = '', summary = '', details = '', amount = 0, balanceAfter = null }) {
+      const nowMs = Date.now();
+      const nowDate = new Date(nowMs);
+      const dateStr = nowDate.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const timeStr = nowDate.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const sessInfo = getActiveSessionInfo();
+      const teamObj = teamCode && window.appState.teams[teamCode] ? window.appState.teams[teamCode] : null;
+      const resolvedBalance = balanceAfter !== null ? balanceAfter : (teamObj ? teamObj.balance : null);
+
+      const entry = {
+        id: `log-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+        sessionId: sessInfo.sessionId,
+        sessionNumber: sessInfo.sessionNumber,
+        timestampMs: nowMs,
+        dateStr,
+        timeStr,
+        actorRole: window.appState.currentRole || 'SYSTEM',
+        teamCode: teamCode || 'MINISTERIO',
+        teamName: teamObj ? teamObj.name : (teamName || 'Ministerio / Global'),
+        actionType: actionType || 'OTRO',
+        actionLabel: actionLabel || 'Operación',
+        taskId: taskId || '',
+        summary: summary || '',
+        details: details || '',
+        amount: Number(amount) || 0,
+        balanceAfter: resolvedBalance !== null && resolvedBalance !== undefined ? Math.round(Number(resolvedBalance)) : null
+      };
+
+      window.appState.activityLogs.unshift(entry);
+      if (!useLocalFallback && currentUser) {
+        try {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'activity_logs', entry.id), entry);
+        } catch (err) {
+          console.error('Error guardando log de actividad:', err);
+        }
+      }
+      return entry;
+    }
+
+    async function closeTeacherSessionAndAdvance() {
+      const closedNum = Number(window.appState.currentSessionNumber) || 1;
+      const startedAt = Number(window.appState.currentSessionStartedAt) || Date.now();
+      const closedAt = Date.now();
+      const sessionId = `session-${closedNum}`;
+      const sessionLogs = (window.appState.activityLogs || []).filter(l => (Number(l.sessionNumber) || 1) === closedNum);
+
+      const teamsSnapshot = {};
+      Object.values(window.appState.teams || {}).forEach(t => {
+        teamsSnapshot[t.code] = {
+          code: t.code,
+          name: t.name,
+          balance: t.balance,
+          completed: Object.keys(getTeamBestSubmissions(t.code)).length
+        };
+      });
+
+      const startDateStr = new Date(startedAt).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const endDateStr = new Date(closedAt).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const startTimeStr = new Date(startedAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+      const endTimeStr = new Date(closedAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+
+      const sessionDoc = {
+        id: sessionId,
+        sessionNumber: closedNum,
+        label: `Sesión ${closedNum} (${startDateStr === endDateStr ? `${startDateStr} · ${startTimeStr}–${endTimeStr}` : `${startDateStr} - ${endDateStr}`})`,
+        startedAt,
+        closedAt,
+        operationsCount: sessionLogs.length,
+        teamsSnapshot
+      };
+
+      const nextNum = closedNum + 1;
+      const nextStartedAt = closedAt + 1;
+
+      window.appState.sessions = [
+        sessionDoc,
+        ...(window.appState.sessions || []).filter(s => Number(s.sessionNumber) !== closedNum)
+      ].sort((a, b) => (Number(b.sessionNumber) || 0) - (Number(a.sessionNumber) || 0));
+      window.appState.currentSessionNumber = nextNum;
+      window.appState.currentSessionStartedAt = nextStartedAt;
+
+      if (!useLocalFallback && currentUser) {
+        try {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sessions', sessionId), sessionDoc);
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), {
+            currentSessionNumber: nextNum,
+            currentSessionStartedAt: nextStartedAt
+          }, { merge: true });
+        } catch (err) {
+          console.error('Error cerrando sesión en Firestore:', err);
+        }
       }
     }
 
@@ -1127,13 +1280,21 @@
       renderApp();
     }
 
-    window.logout = function() {
+    window.logout = async function() {
+      const wasTeacher = window.appState.currentRole === 'TEACHER';
+      const prevSessionNum = Number(window.appState.currentSessionNumber) || 1;
+      if (wasTeacher) {
+        await closeTeacherSessionAndAdvance();
+      }
       window.appState.currentRole = null;
       window.appState.currentTeamCode = null;
       window.appState.activeTaskWorkspace = null;
       document.getElementById('app-shell').classList.add('hidden');
       document.getElementById('login-screen').classList.remove('hidden');
       document.getElementById('access-code-input').value = '';
+      if (wasTeacher) {
+        showToast(`📋 Sesión ${prevSessionNum} cerrada y clasificada. Próxima entrada iniciará Sesión ${prevSessionNum + 1}.`, 'success');
+      }
     };
 
     window.switchTab = function(tabId) {
@@ -1160,7 +1321,8 @@
         nameEl.textContent = 'Ministerio de Transición Ecológica';
         codeEl.textContent = aiConnected ? 'IA ACTIVA ✓' : 'SIN CLAVE IA';
         codeEl.className = `hidden sm:inline-block px-2 py-0.5 text-[11px] font-mono-num rounded-md border ${aiConnected ? 'bg-slate-800 text-emerald-400 border-slate-700' : 'bg-amber-900/60 text-amber-300 border-amber-500/40'}`;
-        subEl.innerHTML = `Panel Docente · Cultura Científica 4º ESO <span class="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-mono-num text-[10px] border border-slate-700/80">${APP_BUILD_VERSION}</span>`;
+        const activeSessNum = Number(window.appState.currentSessionNumber) || 1;
+        subEl.innerHTML = `Panel Docente · Cultura Científica 4º ESO <span class="ml-1.5 px-2 py-0.5 rounded bg-indigo-950 text-indigo-300 font-mono-num text-[10px] border border-indigo-700/80">Sesión ${activeSessNum} activa</span> <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-mono-num text-[10px] border border-slate-700/80">${APP_BUILD_VERSION}</span>`;
         finBar.innerHTML = `
           <button type="button" onclick="toggleMarketClosed()"
             class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition border ${window.appState.marketClosed
@@ -1180,6 +1342,7 @@
           { id: 'rubrics', label: '📐 Rúbricas (Privado)' },
           { id: 'audits', label: '📑 PDFs Entregados' },
           { id: 'logos', label: '🎨 Concurso Logotipos' },
+          { id: 'logs', label: '📜 Registro y Sesiones' },
           { id: 'teams', label: '👥 Equipos, IA y Boletín' }
         ];
         navEl.innerHTML = teacherTabs.map(t => `
@@ -1195,6 +1358,7 @@
         else if (window.appState.activeTab === 'rubrics') mainEl.innerHTML = renderTeacherRubricsView();
         else if (window.appState.activeTab === 'audits') mainEl.innerHTML = renderTeacherAuditsView();
         else if (window.appState.activeTab === 'logos') mainEl.innerHTML = renderTeacherLogosView();
+        else if (window.appState.activeTab === 'logs') mainEl.innerHTML = renderTeacherActivityLogsView();
         else if (window.appState.activeTab === 'teams') mainEl.innerHTML = renderTeacherTeamsView();
 
         attachDynamicForms();
@@ -1225,7 +1389,7 @@
           <span class="block text-[10px] uppercase tracking-wider text-slate-400">Capital Neto</span>
           <span class="font-mono-num text-sm sm:text-base font-extrabold ${team.balance >= 100000 ? 'text-emerald-400' : 'text-white'}">${formatCurrency(team.balance)}</span>
         </div>
-        <button onclick="logout()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 border border-slate-700">
+        <button onclick="logout()" class="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 border border-slate-700">
           Salir
         </button>
       `;
@@ -2016,6 +2180,17 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       };
 
       await saveNewSubmission(subObj);
+      await logActivityEvent({
+        actionType: 'ENTREGA_PDF',
+        actionLabel: 'Entrega PDF',
+        teamCode: team.code,
+        teamName: team.name,
+        taskId: task.id,
+        summary: `Entrega ${task.id} (${pdfState.fileName}) · Nota: ${score.toFixed(1)}/10`,
+        details: `Defensores: ${defenderName} (${defenseBonusPct >= 0 ? '+' : ''}${defenseBonusPct}%) · Inv: -${formatCurrency(task.invest)} · Fact: +${formatCurrency(earned + bonus)}${isAnnulled ? ' · ANULADO SIN ANEXO IA' : ''}`,
+        amount: netChange,
+        balanceAfter: newBalance
+      });
       delete window.appState.uploadedPdfState[wsKey];
       window.appState.pendingDefenseSession = null;
       window.appState.activeTaskWorkspace = null;
@@ -2416,6 +2591,15 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       if (!useLocalFallback && currentUser) {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', team.code), currentTeamEvals);
       }
+      const breakdown = Object.entries(shares).map(([k, v]) => `${k}: ${v} pts`).join(' | ');
+      await logActivityEvent({
+        actionType: 'DIVIDENDOS',
+        actionLabel: 'Reparto Dividendos',
+        teamCode: team.code,
+        teamName: team.name,
+        summary: `${evaluator} registró su reparto de 100 puntos`,
+        details: breakdown
+      });
       showToast(`Co-evaluación de ${evaluator} registrada y cerrada correctamente.`, 'success');
       renderApp();
     };
@@ -2918,6 +3102,17 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         logoConfig: { configured: true, imageUrl: targetImage, colors, texts, shapes, cost: newCost, auditNote: analysis.note }
       });
 
+      await logActivityEvent({
+        actionType: 'LOGOTIPO',
+        actionLabel: prevCost > 0 ? 'Actualización Logo' : 'Alta Logotipo',
+        teamCode: team.code,
+        teamName: team.name,
+        summary: `Logotipo tasado en ${formatCurrency(newCost)} (${colors} col, ${texts} txt, ${shapes} form)`,
+        details: `Coste anterior: ${formatCurrency(prevCost)} · Nuevo coste: ${formatCurrency(newCost)} · Diferencia: ${diff >= 0 ? '-' : '+'}${formatCurrency(Math.abs(diff))}${analysis.note ? ` · ${analysis.note}` : ''}`,
+        amount: -diff,
+        balanceAfter: newBalance
+      });
+
       showToast(`Logotipo tasado en ${formatCurrency(newCost)} y registrado.`, 'success');
       renderApp();
     };
@@ -3315,6 +3510,16 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       const newBalance = team.balance + amount;
       const newLedger = [{ date: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), desc: label, amount, type: 'IN' }, ...(team.ledger || [])];
       await saveTeamUpdate(teamCode, { balance: newBalance, ledger: newLedger });
+      await logActivityEvent({
+        actionType: 'PREMIO_LOGO',
+        actionLabel: 'Premio Logotipo',
+        teamCode: team.code,
+        teamName: team.name,
+        summary: `${label} (+${formatCurrency(amount)})`,
+        details: 'Adjudicación oficial del concurso de identidad corporativa',
+        amount,
+        balanceAfter: newBalance
+      });
       showToast(`🏆 ${label} (+${formatCurrency(amount)}) transferido a ${team.name}`, 'success');
       renderApp();
     };
@@ -3331,7 +3536,17 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
           const refund = (hasFirst ? 10000 : 0) + (hasSecond ? 5000 : 0);
           const filteredLedger = ledger.filter(l => l.desc !== label1 && l.desc !== label2);
           filteredLedger.unshift({ date: nowTime, desc: 'Anulación / Reinicio premios de logotipo', amount: -refund, type: 'OUT' });
-          await saveTeamUpdate(t.code, { balance: t.balance - refund, ledger: filteredLedger });
+          const nextBal = t.balance - refund;
+          await saveTeamUpdate(t.code, { balance: nextBal, ledger: filteredLedger });
+          await logActivityEvent({
+            actionType: 'RESET',
+            actionLabel: 'Reinicio Premios Logo',
+            teamCode: t.code,
+            teamName: t.name,
+            summary: `Anulación de premios de logotipo (-${formatCurrency(refund)})`,
+            amount: -refund,
+            balanceAfter: nextBal
+          });
         }
       }
       showToast('Premios de logotipo reiniciados.', 'info');
@@ -3415,63 +3630,89 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
               const defPct = s.defenseBonusPct ?? 0;
               return `
                 ${showTeamHeader ? `
-                  <div class="pt-2 pb-1 px-1 flex items-center justify-between border-b-2 border-slate-300">
-                    <div class="flex items-center gap-2">
-                      <span class="text-sm font-extrabold text-slate-900">🏢 ${s.teamName}</span>
-                      <span class="font-mono-num text-[11px] px-2 py-0.5 rounded-md bg-slate-200 text-slate-700 font-bold">${s.teamCode}</span>
-                    </div>
-                    <span class="text-xs font-bold text-slate-500">${teamTotalSubs} entrega${teamTotalSubs === 1 ? '' : 's'}</span>
+                  <div class="pt-2 pb-1 px-2 flex items-center justify-between border-b-2 border-slate-300">
+                    <h2 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                      <span>🏢 ${s.teamName}</span>
+                      <span class="font-mono-num text-[11px] font-bold px-2 py-0.5 rounded bg-slate-200 text-slate-700">${teamTotalSubs} entrega${teamTotalSubs === 1 ? '' : 's'}</span>
+                    </h2>
                   </div>
                 ` : ''}
-                <div class="bg-white rounded-2xl border ${s.plagiarismRisk >= 65 ? 'border-rose-300' : 'border-slate-200'} p-5 shadow-sm">
-                  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-mono-num text-xs font-bold px-2.5 py-1 rounded bg-slate-900 text-white">${s.taskId}</span>
-                      <span class="font-bold text-slate-900 text-sm">${s.teamName}</span>
-                      <span class="text-xs text-slate-500">· ${task.title}</span>
-                      ${s.annulledByAuthorship ? `<span class="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold">⛔ Anulado (Sin Anexo IA)</span>` : ''}
-                      ${s.aiGeneratedPenalty ? `<span class="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold">🤖 Hecho con IA (&lt;2,5)</span>` : ''}
-                      ${s.plagiarismRisk >= 65 ? `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-extrabold">🚨 Similitud ${s.plagiarismRisk}% (${s.plagiarismSource})</span>` : ''}
+                <div class="bg-white rounded-2xl border ${s.annulledByAuthorship ? 'border-rose-500 ring-2 ring-rose-200' : s.plagiarismRisk >= 65 ? 'border-rose-400 ring-1 ring-rose-200' : 'border-slate-200'} p-5 shadow-sm">
+                  <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+                    <div>
+                      <div class="flex flex-wrap items-center gap-2 mb-1">
+                        <span class="font-mono-num text-xs font-extrabold px-2.5 py-0.5 rounded bg-slate-900 text-white">${s.taskId}</span>
+                        <span class="font-bold text-slate-900 text-sm">${s.teamName}</span>
+                        <span class="text-xs text-slate-400">· ${s.timestamp}</span>
+                        <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-xs font-bold">
+                          🎙️ Defensores: ${s.defenderName || 'Sin registrar'} (${defPct > 0 ? '+' : ''}${defPct}%)
+                        </span>
+                        ${s.annulledByAuthorship ? `
+                          <span class="px-2 py-0.5 rounded bg-rose-600 text-white text-xs font-extrabold">
+                            ⛔ ANULADO (Sin Anexo de Autoría IA)
+                          </span>
+                        ` : ''}
+                        ${s.aiGeneratedPenalty ? `
+                          <span class="px-2 py-0.5 rounded bg-rose-600 text-white text-xs font-extrabold">
+                            🤖 Penalizado IA (&lt; 2,5)
+                          </span>
+                        ` : ''}
+                        ${s.offTopic ? `
+                          <span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-xs font-extrabold">
+                            🚫 Fuera de tema (≤ 2,5)
+                          </span>
+                        ` : ''}
+                        ${s.plagiarismRisk >= 65 ? `
+                          <span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-xs font-extrabold">
+                            🚨 Similitud ${s.plagiarismRisk}% con ${s.plagiarismSource}
+                          </span>
+                        ` : ''}
+                      </div>
+                      <p class="text-xs font-semibold text-slate-700">${task.title} — <span class="text-indigo-600">${s.pdfName} (${s.numPages} diap.)</span></p>
+                      <p class="text-[11px] text-slate-500 mt-1">
+                        Inversión: <strong class="text-rose-600">-${formatCurrency(s.invest || 0)}</strong> · Facturado: <strong class="text-emerald-700">+${formatCurrency((s.earned || 0) + (s.bonus || 0))}</strong>
+                      </p>
                     </div>
-                    <div class="flex items-center gap-2">
-                      <span class="font-mono-num text-xs font-bold px-2.5 py-1 rounded ${s.score >= 5 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
-                        Nota: ${s.score.toFixed(1)}
-                      </span>
-                      <button type="button" onclick="openPdfPresentationViewer('${s.id}')" class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition">
-                        🖼️ Ver Presentación (${s.numPages || (s.slidePages || []).length || 1} diap.)
+                    <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+                      <button type="button" onclick="openPdfSlidesInspectorModal('${s.id}')"
+                        class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition shadow-sm">
+                        👁️ Ver Presentación (${s.numPages} diap.)
                       </button>
-                      <button type="button" onclick="openOverrideScoreModal('${s.id}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold">
-                        ✏️ Corregir Nota
+                      <button type="button" onclick="openEditSubmissionScoreModal('${s.id}')"
+                        class="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold transition">
+                        ✏️ Editar Nota / Recalcular
                       </button>
-                      <button type="button" onclick="deleteSubmissionAdmin('${s.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold">
-                        🗑️
-                      </button>
+                      <div class="text-right">
+                        <span class="font-mono-num text-xl font-extrabold px-3.5 py-1.5 rounded-xl ${s.score >= 5 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
+                          ${s.score.toFixed(1)} / 10
+                        </span>
+                      </div>
                     </div>
                   </div>
-                  <div class="flex flex-col sm:flex-row gap-3 mb-2">
-                    ${s.coverThumb ? `<button type="button" onclick="openPdfPresentationViewer('${s.id}')" title="Abrir presentación completa" class="group relative w-36 h-20 rounded-xl border border-slate-200 shadow-sm shrink-0 bg-slate-100 overflow-hidden"><img src="${s.coverThumb}" alt="Portada ${s.pdfName}" class="w-full h-full object-cover group-hover:scale-105 transition" /><span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-900/80 text-white text-[9px] font-bold">🔍 Ver</span></button>` : ''}
-                    <div class="flex-1 space-y-1.5">
-                      <div class="text-[11px] text-slate-500">
-                        Archivo: <strong>${s.pdfName}</strong> (${s.numPages} diap.) · Defendieron: <strong>${s.defenderName || 'Equipo'}</strong> (Ajuste defensa: <strong>${defPct > 0 ? '+' : ''}${defPct}%</strong>) · Hora: ${s.timestamp}
-                      </div>
-                      <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-700">
-                        <strong>Dictamen IA:</strong> ${s.feedback}
-                      </div>
+                  ${s.annulledByAuthorship ? `
+                    <div class="mt-3 p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900">
+                      <strong>⛔ Motivo de anulación:</strong> ${s.annulmentReason}
                     </div>
+                  ` : ''}
+                  ${s.visualFeedback ? `<p class="text-xs text-indigo-800 bg-indigo-50/70 px-3 py-2 rounded-lg mt-3"><strong>👁️ Visión Artificial:</strong> ${s.visualFeedback}</p>` : ''}
+
+                  <div class="mt-3 flex flex-col sm:flex-row gap-3 items-start">
+                    ${s.coverThumb ? `
+                      <button type="button" onclick="openPdfSlidesInspectorModal('${s.id}')" title="Clic para abrir el visor de diapositivas"
+                        class="group relative shrink-0 rounded-xl overflow-hidden border border-slate-300 shadow-sm w-36 bg-slate-900">
+                        <img src="${s.coverThumb}" class="w-full h-24 object-cover group-hover:opacity-85 transition" />
+                        <span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-white font-mono-num text-[10px]">
+                          ${(s.slidePages && s.slidePages.length > 0) ? `${s.slidePages.length} diap. renderizadas` : 'Texto extraído'}
+                        </span>
+                      </button>
+                    ` : ''}
+                    <details class="flex-1 w-full text-xs">
+                      <summary class="cursor-pointer font-bold text-slate-600 hover:text-slate-900">Ver texto extraído del PDF y detalles de defensa</summary>
+                      <div class="mt-2 p-3.5 rounded-xl bg-slate-50 border border-slate-200 whitespace-pre-line font-mono-num text-[11px] text-slate-700 max-h-60 overflow-y-auto">
+                        ${s.content}
+                      </div>
+                    </details>
                   </div>
-                  <details class="text-xs">
-                    <summary class="cursor-pointer font-bold text-indigo-600 hover:text-indigo-800">Ver texto extraído del PDF y respuestas de defensa</summary>
-                    <div class="mt-2 space-y-2">
-                      ${(s.defenseDetails || []).map(d => `
-                        <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px]">
-                          <strong>${d.student} [${d.rating} ${d.pctChange > 0 ? '+' : ''}${d.pctChange}%]:</strong>
-                          ${d.question ? `<div class="text-slate-500">Pregunta: ${d.question}</div>` : ''}
-                          <div>Respuesta: «${d.answer || 'Sin respuesta'}» — <em>${d.comment}</em></div>
-                        </div>
-                      `).join('')}
-                      <pre class="p-3 rounded-xl bg-slate-900 text-slate-200 text-[11px] whitespace-pre-wrap max-h-48 overflow-y-auto">${s.content || ''}</pre>
-                    </div>
-                  </details>
                 </div>
               `;
             }).join('')}
@@ -3480,440 +3721,733 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       `;
     }
 
-        let activePresentationViewerState = null;
-
-    window.openPdfPresentationViewer = function(subId) {
+    // VISOR DE PRESENTACIÓN PDF EN MODAL PARA EL PROFESOR
+    window.openPdfSlidesInspectorModal = function(subId) {
       const sub = window.appState.submissions.find(s => s.id === subId);
       if (!sub) return;
       const task = window.TASKS_CATALOG.find(t => t.id === sub.taskId) || { title: sub.taskId };
-
-      let slides = [];
-      if (Array.isArray(sub.slidePages) && sub.slidePages.length > 0) {
-        slides = sub.slidePages.map((imgUrl, idx) => ({
-          type: 'image',
-          index: idx + 1,
-          url: imgUrl
-        }));
-      } else if (sub.coverThumb) {
-        slides.push({ type: 'image', index: 1, url: sub.coverThumb });
-      }
-
-      if (slides.length === 0) {
-        const rawText = sub.content || '';
-        const parts = rawText.split(/\[Diapositiva\s+\d+\]/i).map(p => p.trim()).filter(Boolean);
-        if (parts.length > 0) {
-          slides = parts.map((txt, idx) => ({
-            type: 'text',
-            index: idx + 1,
-            text: txt
-          }));
-        } else {
-          slides = [{ type: 'text', index: 1, text: rawText || 'Sin contenido extraído disponible.' }];
-        }
-      }
-
-      activePresentationViewerState = {
-        sub,
-        task,
-        slides,
-        currentIndex: 0,
-        viewMode: 'SINGLE' // 'SINGLE' | 'GRID'
-      };
-      renderPdfPresentationViewer();
-    };
-
-    window.setPresentationViewerSlide = function(idx) {
-      if (!activePresentationViewerState) return;
-      const total = activePresentationViewerState.slides.length;
-      activePresentationViewerState.currentIndex = Math.max(0, Math.min(total - 1, idx));
-      activePresentationViewerState.viewMode = 'SINGLE';
-      renderPdfPresentationViewer();
-    };
-
-    window.togglePresentationViewerMode = function(mode) {
-      if (!activePresentationViewerState) return;
-      activePresentationViewerState.viewMode = mode;
-      renderPdfPresentationViewer();
-    };
-
-    function renderPdfPresentationViewer() {
-      const st = activePresentationViewerState;
-      if (!st) return;
-      const { sub, task, slides, currentIndex, viewMode } = st;
-      const currentSlide = slides[currentIndex] || slides[0];
-      const total = slides.length;
-      const hasVisualSlides = slides.some(sl => sl.type === 'image');
+      const slides = Array.isArray(sub.slidePages) ? sub.slidePages : [];
+      const textBlocks = (sub.content || '')
+        .split(/(?=\[Diapositiva\s+\d+\])/g)
+        .map(b => b.trim())
+        .filter(Boolean);
 
       showModal(`
-        <div class="flex flex-col max-h-[92vh] bg-slate-950 text-white">
-          <!-- Cabecera Visor -->
-          <div class="px-5 py-3.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span class="font-mono-num text-xs font-extrabold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">${sub.taskId}</span>
-                <h3 class="text-sm font-extrabold text-white truncate">${sub.teamName} — ${sub.pdfName || 'Presentación PDF'}</h3>
+        <div class="p-6 sm:p-8 overflow-y-auto">
+          <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100 mb-4">
+            <div>
+              <div class="flex items-center gap-2 mb-1">
+                <span class="font-mono-num text-xs font-extrabold px-2.5 py-0.5 rounded bg-slate-900 text-white">${sub.taskId}</span>
+                <span class="font-bold text-slate-900 text-sm">${sub.teamName}</span>
+                <span class="font-mono-num text-xs font-bold px-2 py-0.5 rounded ${sub.score >= 5 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
+                  Nota: ${sub.score.toFixed(1)} / 10
+                </span>
               </div>
-              <p class="text-[11px] text-slate-400 truncate mt-0.5">${task.title} · Nota: <strong class="text-emerald-400">${sub.score.toFixed(1)}/10</strong></p>
+              <h3 class="text-base font-extrabold text-slate-900">${task.title}</h3>
+              <p class="text-xs text-slate-500">Archivo: <strong>${sub.pdfName}</strong> · ${sub.numPages} diapositivas totales</p>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
-              <div class="inline-flex rounded-xl bg-slate-800 p-0.5 border border-slate-700 text-xs font-bold">
-                <button type="button" onclick="togglePresentationViewerMode('SINGLE')"
-                  class="px-3 py-1 rounded-lg transition ${viewMode === 'SINGLE' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'}">
-                  🖥️ Diapositiva
-                </button>
-                <button type="button" onclick="togglePresentationViewerMode('GRID')"
-                  class="px-3 py-1 rounded-lg transition ${viewMode === 'GRID' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'}">
-                  ⊞ Cuadrícula (${total})
-                </button>
-              </div>
-              <button type="button" onclick="closePresentationViewer()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-600 text-xs font-bold text-slate-200 hover:text-white transition">
-                ✕ Cerrar
-              </button>
-            </div>
+            <button type="button" onclick="closeModal()" class="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700">
+              ✕ Cerrar
+            </button>
           </div>
 
-          ${!hasVisualSlides ? `
-            <div class="px-5 py-2 bg-amber-500/15 border-b border-amber-500/30 text-[11px] text-amber-200">
-              ℹ️ Entrega de demostración o anterior a la captura completa: mostrando diapositivas reconstruidas desde el texto del PDF.
-            </div>
-          ` : ''}
-
-          <!-- Cuerpo Visor -->
-          <div class="flex-1 overflow-y-auto p-4 sm:p-6 flex items-center justify-center bg-slate-950 min-h-[340px]">
-            ${viewMode === 'GRID' ? `
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full">
-                ${slides.map((sl, idx) => `
-                  <button type="button" onclick="setPresentationViewerSlide(${idx})"
-                    class="group text-left rounded-2xl border ${idx === currentIndex ? 'border-indigo-500 ring-2 ring-indigo-500/40' : 'border-slate-800 hover:border-slate-600'} bg-slate-900 overflow-hidden transition">
-                    <div class="px-3 py-1.5 bg-slate-800/80 flex items-center justify-between text-[11px] font-bold text-slate-300">
-                      <span>Diapositiva ${sl.index}</span>
-                      <span class="text-indigo-400 group-hover:underline">Ampliar →</span>
+          ${slides.length > 0 ? `
+            <div class="mb-5">
+              <div class="flex items-center justify-between mb-2.5">
+                <span class="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                  🖼️ Vista Visual de Diapositivas (${slides.length} de ${sub.numPages} capturadas)
+                </span>
+                <span class="text-[11px] text-slate-400">Desliza para revisar diseño, tablas y Anexo final</span>
+              </div>
+              <div class="space-y-4 max-h-[55vh] overflow-y-auto pr-1 bg-slate-100 p-3.5 rounded-2xl border border-slate-200">
+                ${slides.map((imgUrl, i) => `
+                  <div class="bg-white rounded-xl border border-slate-300 shadow-sm overflow-hidden">
+                    <div class="px-3 py-1.5 bg-slate-800 text-white text-[11px] font-mono-num font-bold flex items-center justify-between">
+                      <span>Diapositiva ${i + 1} de ${sub.numPages}</span>
+                      ${i + 1 === sub.numPages ? '<span class="text-amber-300">Última diapositiva (Anexo Autoría IA)</span>' : ''}
                     </div>
-                    ${sl.type === 'image'
-                      ? `<img src="${sl.url}" alt="Diapositiva ${sl.index}" class="w-full aspect-video object-contain bg-white" />`
-                      : `<div class="p-4 aspect-video bg-white text-slate-800 text-xs overflow-y-auto whitespace-pre-line font-medium">${sl.text}</div>`}
-                  </button>
+                    <img src="${imgUrl}" alt="Diapositiva ${i + 1}" class="w-full h-auto block" />
+                  </div>
                 `).join('')}
               </div>
-            ` : `
-              <div class="w-full flex flex-col items-center">
-                <div class="w-full max-w-3xl rounded-2xl overflow-hidden border border-slate-700 shadow-2xl bg-white">
-                  ${currentSlide.type === 'image'
-                    ? `<img src="${currentSlide.url}" alt="Diapositiva ${currentSlide.index}" class="w-full max-h-[60vh] object-contain mx-auto bg-white" />`
-                    : `<div class="p-8 min-h-[300px] max-h-[60vh] overflow-y-auto bg-white text-slate-900">
-                        <span class="inline-block px-2.5 py-1 rounded-md bg-slate-100 text-slate-600 font-mono-num text-xs font-bold mb-3">Diapositiva ${currentSlide.index}</span>
-                        <p class="text-sm sm:text-base leading-relaxed whitespace-pre-line">${currentSlide.text}</p>
-                      </div>`}
+            </div>
+          ` : `
+            <div class="mb-4 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              ℹ️ Esta entrega corresponde a una demostración inicial o un PDF sin miniaturas guardadas. A continuación se muestra el contenido completo estructurado por diapositiva:
+            </div>
+          `}
+
+          <div class="mb-5">
+            <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">📄 Contenido Textual por Diapositiva</h4>
+            <div class="space-y-2 max-h-56 overflow-y-auto pr-1">
+              ${textBlocks.length > 0 ? textBlocks.map(blk => `
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 whitespace-pre-line font-mono-num leading-relaxed">
+                  ${blk}
                 </div>
-              </div>
-            `}
-          </div>
-
-          <!-- Barra Inferior Navegación -->
-          <div class="px-5 py-3 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <div class="flex items-center gap-2">
-              <button type="button" onclick="setPresentationViewerSlide(${currentIndex - 1})" ${currentIndex <= 0 ? 'disabled' : ''}
-                class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${currentIndex <= 0 ? 'bg-slate-800/50 text-slate-600 cursor-not-allowed' : 'bg-slate-800 hover:bg-slate-700 text-white'}">
-                ◀ Anterior
-              </button>
-              <span class="font-mono-num text-xs font-bold text-slate-300 px-2">
-                ${currentIndex + 1} / ${total}
-              </span>
-              <button type="button" onclick="setPresentationViewerSlide(${currentIndex + 1})" ${currentIndex >= total - 1 ? 'disabled' : ''}
-                class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${currentIndex >= total - 1 ? 'bg-slate-800/50 text-slate-600 cursor-not-allowed' : 'bg-slate-800 hover:bg-slate-700 text-white'}">
-                Siguiente ▶
-              </button>
-            </div>
-
-            <!-- Tira rápida de diapositivas -->
-            <div class="flex items-center gap-1.5 overflow-x-auto max-w-full py-0.5">
-              ${slides.map((sl, idx) => `
-                <button type="button" onclick="setPresentationViewerSlide(${idx})"
-                  class="w-7 h-7 rounded-lg font-mono-num text-xs font-bold shrink-0 transition ${idx === currentIndex ? 'bg-indigo-600 text-white ring-2 ring-indigo-400' : 'bg-slate-800 hover:bg-slate-700 text-slate-400'}">
-                  ${sl.index}
-                </button>
-              `).join('')}
+              `).join('') : `
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 whitespace-pre-line font-mono-num">
+                  ${sub.content || 'Sin texto extraído.'}
+                </div>
+              `}
             </div>
           </div>
-        </div>
-      `);
-    }
 
-    window.closePresentationViewer = function() {
-      activePresentationViewerState = null;
-      closeModal();
-    };
-
-    document.addEventListener('keydown', (e) => {
-      if (!activePresentationViewerState) return;
-      if (e.key === 'ArrowRight') {
-        setPresentationViewerSlide(activePresentationViewerState.currentIndex + 1);
-      } else if (e.key === 'ArrowLeft') {
-        setPresentationViewerSlide(activePresentationViewerState.currentIndex - 1);
-      } else if (e.key === 'Escape') {
-        closePresentationViewer();
-      }
-    });
-
-    window.openOverrideScoreModal = function(subId) {
-      const sub = window.appState.submissions.find(s => s.id === subId);
-      if (!sub) return;
-      showModal(`
-        <div class="p-6 sm:p-8">
-          <h3 class="text-lg font-bold text-slate-900 mb-1">Corrección Manual del Profesor (${sub.taskId})</h3>
-          <p class="text-xs text-slate-500 mb-4">Consultora: <strong>${sub.teamName}</strong> · Nota actual: <strong>${sub.score.toFixed(1)}</strong></p>
-          <div class="space-y-3 mb-5">
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Nueva calificación (0.0 a 10.0)</label>
-              <input type="number" id="override-score-val" step="0.1" min="0" max="10" value="${sub.score.toFixed(1)}"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono-num text-sm font-bold" />
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Observación del profesor</label>
-              <textarea id="override-feedback-val" rows="3" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs">${sub.feedback || ''}</textarea>
-            </div>
-          </div>
-          <div class="flex justify-end gap-3">
-            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700">Cancelar</button>
-            <button type="button" onclick="applyManualScoreOverride('${sub.id}')" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
-              Guardar y Recalcular Saldo
+          <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <button type="button" onclick="openEditSubmissionScoreModal('${sub.id}')" class="px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold">
+              ✏️ Editar Nota
+            </button>
+            <button type="button" onclick="closeModal()" class="px-5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">
+              Cerrar Visor
             </button>
           </div>
         </div>
       `);
     };
 
-    window.applyManualScoreOverride = async function(subId) {
-      const idx = window.appState.submissions.findIndex(s => s.id === subId);
-      if (idx === -1) return;
-      const sub = window.appState.submissions[idx];
-      const newScore = Math.min(10, Math.max(0, parseFloat(document.getElementById('override-score-val').value) || 0));
-      const newFeedback = document.getElementById('override-feedback-val').value.trim();
+    window.openEditSubmissionScoreModal = function(subId) {
+      const sub = window.appState.submissions.find(s => s.id === subId);
+      if (!sub) return;
+      const task = window.TASKS_CATALOG.find(t => t.id === sub.taskId) || { title: sub.taskId, rate: 400 };
+      const defPct = sub.defenseBonusPct ?? 0;
 
+      showModal(`
+        <div class="p-6 sm:p-8 overflow-y-auto">
+          <div class="flex items-center justify-between mb-3">
+            <span class="px-3 py-1 rounded-full bg-indigo-100 text-indigo-900 text-xs font-extrabold">✏️ Revisión Docente · ${sub.taskId}</span>
+            <span class="text-xs font-bold text-slate-500">${sub.teamName}</span>
+          </div>
+          <h3 class="text-lg font-bold text-slate-900 mb-1">${task.title}</h3>
+          <p class="text-xs text-slate-500 mb-4">Al guardar la nueva calificación, el sistema recalcula automáticamente la facturación (incluyendo el ${defPct > 0 ? '+' : ''}${defPct}% de defensa) y ajusta el saldo del equipo.</p>
+
+          <div class="space-y-4 mb-6">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Nueva Calificación (0,0 a 10,0):</label>
+              <input type="number" id="edit-sub-score-input" step="0.1" min="0" max="10" value="${sub.score.toFixed(1)}"
+                class="w-full px-4 py-2.5 rounded-xl border border-slate-300 font-mono-num text-base font-extrabold text-slate-900" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Observación / Justificación del Profesor:</label>
+              <textarea id="edit-sub-feedback-input" rows="3" class="w-full p-3 rounded-xl border border-slate-300 text-xs">${sub.feedback || ''}</textarea>
+            </div>
+          </div>
+
+          <div class="flex justify-end gap-3">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700">Cancelar</button>
+            <button type="button" onclick="saveManualSubmissionScore('${sub.id}')" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
+              Guardar Nota y Ajustar Saldo
+            </button>
+          </div>
+        </div>
+      `);
+    };
+
+    window.saveManualSubmissionScore = async function(subId) {
+      const subIdx = window.appState.submissions.findIndex(s => s.id === subId);
+      if (subIdx === -1) return;
+      const sub = window.appState.submissions[subIdx];
       const task = window.TASKS_CATALOG.find(t => t.id === sub.taskId) || { rate: 400 };
-      const defMult = 1 + ((sub.defenseBonusPct || 0) / 100);
-      const oldRate = sub.score > 0 ? (sub.earned / (sub.score * defMult)) : getEffectiveTaskRate(task);
-      const newEarned = Math.max(0, Math.round(newScore * oldRate * defMult));
-      const diff = newEarned - (sub.earned || 0);
+      const team = window.appState.teams[sub.teamCode];
 
-      const updatedSub = { ...sub, score: newScore, earned: newEarned, feedback: newFeedback };
-      window.appState.submissions[idx] = updatedSub;
+      const rawVal = parseFloat(document.getElementById('edit-sub-score-input').value);
+      if (Number.isNaN(rawVal) || rawVal < 0 || rawVal > 10) {
+        showToast('Introduce una nota válida entre 0 y 10.', 'error');
+        return;
+      }
+
+      const newScore = Math.round(rawVal * 10) / 10;
+      const newFeedback = document.getElementById('edit-sub-feedback-input').value.trim();
+
+      const defPct = sub.defenseBonusPct ?? 0;
+      const baseNewEarned = Math.round(newScore * task.rate);
+      const newDefMoney = Math.round(baseNewEarned * (defPct / 100));
+      const newEarned = Math.max(0, baseNewEarned + newDefMoney);
+
+      const oldEarned = sub.earned || 0;
+      const moneyDiff = newEarned - oldEarned;
+
+      const updatedSub = {
+        ...sub,
+        score: newScore,
+        earned: newEarned,
+        defenseMoneyDelta: newDefMoney,
+        annulledByAuthorship: false,
+        feedback: newFeedback ? `[Revisión Profesor] ${newFeedback}` : sub.feedback
+      };
+      window.appState.submissions[subIdx] = updatedSub;
+
       if (!useLocalFallback && currentUser) {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', sub.id), updatedSub);
       }
 
-      const team = window.appState.teams[sub.teamCode];
-      if (team && diff !== 0) {
+      let finalTeamBalance = team ? team.balance : null;
+      if (team && moneyDiff !== 0) {
         const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const newBalance = team.balance + moneyDiff;
+        finalTeamBalance = newBalance;
         const newLedger = [
-          { date: nowTime, desc: `Revisión nota docente ${sub.taskId} (${newScore.toFixed(1)})`, amount: diff, type: diff > 0 ? 'IN' : 'OUT' },
+          { date: nowTime, desc: `Revisión Nota Profesor (${sub.taskId}: ${sub.score.toFixed(1)} → ${newScore.toFixed(1)})`, amount: moneyDiff, type: moneyDiff >= 0 ? 'IN' : 'OUT' },
           ...(team.ledger || [])
         ];
-        await saveTeamUpdate(team.code, { balance: team.balance + diff, ledger: newLedger });
+        await saveTeamUpdate(team.code, { balance: newBalance, ledger: newLedger });
       }
+
+      await logActivityEvent({
+        actionType: 'REVISION_NOTA',
+        actionLabel: 'Revisión Nota',
+        teamCode: sub.teamCode,
+        teamName: sub.teamName,
+        taskId: sub.taskId,
+        summary: `Revisión nota ${sub.taskId}: ${sub.score.toFixed(1)} → ${newScore.toFixed(1)}`,
+        details: newFeedback || 'Calificación revisada manualmente por el docente',
+        amount: moneyDiff,
+        balanceAfter: finalTeamBalance
+      });
 
       closeModal();
-      showToast('Calificación y balance actualizados.', 'success');
+      showToast(`Nota actualizada a ${newScore.toFixed(1)} (${moneyDiff >= 0 ? '+' : ''}${formatCurrency(moneyDiff)}).`, 'success');
       renderApp();
     };
 
-    window.deleteSubmissionAdmin = async function(subId) {
-      const idx = window.appState.submissions.findIndex(s => s.id === subId);
-      if (idx === -1) return;
-      const sub = window.appState.submissions[idx];
-      const team = window.appState.teams[sub.teamCode];
+    // PANEL PROFESOR: REGISTRO DE ACTIVIDAD POR SESIONES + EXPORTACIÓN EXCEL Y PDF
+    function getFilteredActivityLogs() {
+      const logs = window.appState.activityLogs || [];
+      const fSess = window.appState.logFilterSession || 'ALL';
+      const fTeam = window.appState.logFilterTeam || 'ALL';
+      const fType = window.appState.logFilterType || 'ALL';
+      const q = (window.appState.logSearchQuery || '').trim().toLowerCase();
 
-      window.appState.submissions.splice(idx, 1);
-      if (!useLocalFallback && currentUser) {
-        await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', sub.id));
-      }
+      return logs.filter(l => {
+        if (fSess !== 'ALL' && String(l.sessionNumber || 1) !== String(fSess)) return false;
+        if (fTeam !== 'ALL' && (l.teamCode || 'MINISTERIO') !== fTeam) return false;
+        if (fType !== 'ALL' && (l.actionType || 'OTRO') !== fType) return false;
+        if (q) {
+          const hay = `${l.teamName || ''} ${l.teamCode || ''} ${l.taskId || ''} ${l.actionLabel || ''} ${l.summary || ''} ${l.details || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
 
-      if (team) {
-        const revertNet = (sub.invest || 0) - (sub.earned || 0) - (sub.bonus || 0);
-        const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        const newLedger = [
-          { date: nowTime, desc: `Anulación entrega ${sub.taskId}`, amount: revertNet, type: revertNet >= 0 ? 'IN' : 'OUT' },
-          ...(team.ledger || [])
-        ];
-        await saveTeamUpdate(team.code, { balance: team.balance + revertNet, ledger: newLedger });
-      }
+    function getAllKnownSessionsForDropdown() {
+      const activeSess = getActiveSessionInfo();
+      const map = new Map();
+      map.set(activeSess.sessionNumber, {
+        sessionNumber: activeSess.sessionNumber,
+        label: activeSess.sessionLabel,
+        isActive: true
+      });
+      (window.appState.sessions || []).forEach(s => {
+        const num = Number(s.sessionNumber);
+        if (!map.has(num)) {
+          map.set(num, {
+            sessionNumber: num,
+            label: s.label || `Sesión ${num} (Cerrada)`,
+            isActive: false
+          });
+        }
+      });
+      (window.appState.activityLogs || []).forEach(l => {
+        const num = Number(l.sessionNumber) || 1;
+        if (!map.has(num)) {
+          map.set(num, {
+            sessionNumber: num,
+            label: `Sesión ${num} (${l.dateStr || ''})`,
+            isActive: num === activeSess.sessionNumber
+          });
+        }
+      });
+      return Array.from(map.values()).sort((a, b) => b.sessionNumber - a.sessionNumber);
+    }
 
-      showToast('Entrega eliminada y saldo revertido.', 'info');
+    window.updateLogFilters = function(patch) {
+      if (patch.session !== undefined) window.appState.logFilterSession = patch.session;
+      if (patch.team !== undefined) window.appState.logFilterTeam = patch.team;
+      if (patch.type !== undefined) window.appState.logFilterType = patch.type;
+      if (patch.search !== undefined) window.appState.logSearchQuery = patch.search;
       renderApp();
     };
 
-    // PANEL PROFESOR: EQUIPOS (CON REINICIO MODULAR DE CAJA, LOGOTIPO, TRABAJOS Y DIVIDENDOS), CONFIGURACIÓN API GEMINI Y BOLETÍN
-    let isResettingSectionAdmin = false;
+    window.resetLogFilters = function() {
+      window.appState.logFilterSession = 'ALL';
+      window.appState.logFilterTeam = 'ALL';
+      window.appState.logFilterType = 'ALL';
+      window.appState.logSearchQuery = '';
+      renderApp();
+    };
 
-    window.resetTeamSectionAdmin = async function(teamCode, section, skipConfirm = false) {
-      if (isResettingSectionAdmin && !skipConfirm) return;
-      const team = window.appState.teams[teamCode];
-      if (!team) return;
+    window.manualCloseCurrentSession = async function() {
+      const prevNum = Number(window.appState.currentSessionNumber) || 1;
+      await closeTeacherSessionAndAdvance();
+      showToast(`✅ Sesión ${prevNum} cerrada y archivada. Ahora estás en la Sesión ${prevNum + 1}.`, 'success');
+      renderApp();
+    };
 
-      const INITIAL_CAPITAL = 100000;
-      const labels = {
-        economy: `la CAJA de "${team.name}" a 100.000 € (borrando su extracto)`,
-        logo: `el LOGOTIPO y tasación visual IA de "${team.name}"`,
-        deliverables: `TODOS LOS TRABAJOS / ENTREGAS y correcciones de "${team.name}"`,
-        dividends: `los votos de DIVIDENDOS de "${team.name}"`,
-        all: `TODO el progreso (Caja a 100.000 €, Logotipo, Trabajos y Dividendos) de "${team.name}"`
+    function renderTeacherActivityLogsView() {
+      const allLogs = window.appState.activityLogs || [];
+      const filtered = getFilteredActivityLogs();
+      const sessionsList = getAllKnownSessionsForDropdown();
+      const activeSess = getActiveSessionInfo();
+      const teams = Object.values(window.appState.teams || {}).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+
+      const fSess = window.appState.logFilterSession || 'ALL';
+      const fTeam = window.appState.logFilterTeam || 'ALL';
+      const fType = window.appState.logFilterType || 'ALL';
+      const q = window.appState.logSearchQuery || '';
+
+      const actionTypes = [
+        { id: 'ENTREGA_PDF', label: '📄 Entregas PDF', badge: 'bg-emerald-100 text-emerald-800' },
+        { id: 'CONSULTA_IA', label: '🤖 Consultas IA', badge: 'bg-indigo-100 text-indigo-800' },
+        { id: 'LOGOTIPO', label: '🎨 Logotipos', badge: 'bg-purple-100 text-purple-800' },
+        { id: 'DIVIDENDOS', label: '🤝 Reparto Dividendos', badge: 'bg-sky-100 text-sky-800' },
+        { id: 'BOLETIN', label: '📢 Boletín / Sanciones', badge: 'bg-amber-100 text-amber-900' },
+        { id: 'REVISION_NOTA', label: '✏️ Revisiones Nota', badge: 'bg-teal-100 text-teal-800' },
+        { id: 'PREMIO_LOGO', label: '🏆 Premios Logo', badge: 'bg-yellow-100 text-yellow-900' },
+        { id: 'MERCADO', label: '🔔 Mercado / Urgente x2', badge: 'bg-orange-100 text-orange-900' },
+        { id: 'EQUIPOS', label: '👥 Gestión Equipos', badge: 'bg-slate-200 text-slate-800' },
+        { id: 'RESET', label: '🔄 Reinicios', badge: 'bg-rose-100 text-rose-800' }
+      ];
+
+      const getBadgeClass = (type) => {
+        const found = actionTypes.find(a => a.id === type);
+        return found ? found.badge : 'bg-slate-100 text-slate-700';
       };
 
-      if (!skipConfirm && !confirm(`¿Seguro que quieres resetear ${labels[section]}?`)) return;
+      const totalNetFiltered = filtered.reduce((acc, l) => acc + (Number(l.amount) || 0), 0);
 
-      isResettingSectionAdmin = true;
-      try {
-        const initials = (team.name || teamCode).slice(0, 2).toUpperCase();
-        const teamUpdates = {};
+      return `
+        <div class="mb-6 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div class="flex flex-wrap items-center gap-2 mb-1">
+              <span class="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-900 text-[11px] font-extrabold">
+                🟢 ${activeSess.sessionLabel}
+              </span>
+              <span class="text-xs text-slate-400 font-mono-num">
+                ${sessionsList.length} ${sessionsList.length === 1 ? 'sesión registrada' : 'sesiones registradas'} · ${allLogs.length} operaciones totales
+              </span>
+            </div>
+            <h1 class="text-xl font-bold text-slate-900">📜 Registro Cronológico de Operaciones y Sesiones</h1>
+            <p class="text-xs sm:text-sm text-slate-500">Cada vez que cierres sesión como profesor se archivará la sesión actual y se abrirá una nueva automáticamente. Filtra y exporta a Excel o PDF.</p>
+          </div>
 
-        // 1. Resetear Caja y Extracto
-        if (section === 'economy' || section === 'all') {
-          teamUpdates.balance = INITIAL_CAPITAL;
-          teamUpdates.ledger = [{ date: 'Inicio', desc: 'Capital social inicial', amount: INITIAL_CAPITAL, type: 'IN' }];
-        }
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button type="button" onclick="manualCloseCurrentSession()"
+              class="px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 font-bold transition">
+              📁 Archivar Sesión ${activeSess.sessionNumber} e Iniciar ${activeSess.sessionNumber + 1}
+            </button>
+            <button type="button" onclick="exportActivityLogsExcel()"
+              class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm transition flex items-center gap-1.5">
+              <span>📊 Exportar Excel (.xlsx)</span>
+            </button>
+            <button type="button" onclick="exportActivityLogsPdf()"
+              class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold shadow-sm transition flex items-center gap-1.5">
+              <span>📑 Exportar PDF</span>
+            </button>
+          </div>
+        </div>
 
-        // 2. Resetear Logotipo
-        if (section === 'logo' || section === 'all') {
-          teamUpdates.logoConfig = {
-            configured: false,
-            imageUrl: createDefaultLogoSvg('#065f46', '#34d399', initials),
-            colors: 1,
-            texts: 1,
-            shapes: 1,
-            cost: 0,
-            auditNote: ''
-          };
-        }
+        <!-- BARRA DE FILTROS -->
+        <div class="mb-5 bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label class="block text-[11px] font-bold text-slate-500 mb-1">Filtrar por Sesión:</label>
+              <select onchange="updateLogFilters({ session: this.value })"
+                class="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold bg-slate-50">
+                <option value="ALL" ${fSess === 'ALL' ? 'selected' : ''}>Todas las sesiones (${sessionsList.length})</option>
+                ${sessionsList.map(s => `
+                  <option value="${s.sessionNumber}" ${String(fSess) === String(s.sessionNumber) ? 'selected' : ''}>
+                    ${s.label}
+                  </option>
+                `).join('')}
+              </select>
+            </div>
 
-        // 3. Resetear Trabajos / Entregas (window.appState.submissions es un Array)
-        if (section === 'deliverables' || section === 'all') {
-          teamUpdates.aiQueriesByTask = {};
-          const teamSubs = (window.appState.submissions || []).filter(s => s.teamCode === teamCode);
-          window.appState.submissions = (window.appState.submissions || []).filter(s => s.teamCode !== teamCode);
+            <div>
+              <label class="block text-[11px] font-bold text-slate-500 mb-1">Filtrar por Consultora / Actor:</label>
+              <select onchange="updateLogFilters({ team: this.value })"
+                class="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold bg-slate-50">
+                <option value="ALL" ${fTeam === 'ALL' ? 'selected' : ''}>Todos los equipos y Ministerio</option>
+                <option value="MINISTERIO" ${fTeam === 'MINISTERIO' ? 'selected' : ''}>🏛️ Ministerio / Global</option>
+                ${teams.map(t => `
+                  <option value="${t.code}" ${fTeam === t.code ? 'selected' : ''}>${t.name} (${t.code})</option>
+                `).join('')}
+              </select>
+            </div>
 
-          if (!useLocalFallback && currentUser) {
-            for (const sub of teamSubs) {
-              if (sub.id) {
-                await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', sub.id));
-              }
-            }
-          }
-        }
+            <div>
+              <label class="block text-[11px] font-bold text-slate-500 mb-1">Tipo de Operación:</label>
+              <select onchange="updateLogFilters({ type: this.value })"
+                class="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold bg-slate-50">
+                <option value="ALL" ${fType === 'ALL' ? 'selected' : ''}>Todas las operaciones</option>
+                ${actionTypes.map(a => `
+                  <option value="${a.id}" ${fType === a.id ? 'selected' : ''}>${a.label}</option>
+                `).join('')}
+              </select>
+            </div>
 
-        // 4. Resetear Dividendos (colección peer_evals)
-        if (section === 'dividends' || section === 'all') {
-          if (window.appState.peerEvaluations) delete window.appState.peerEvaluations[teamCode];
-          if (!useLocalFallback && currentUser) {
-            await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', teamCode));
-          }
-        }
+            <div>
+              <label class="block text-[11px] font-bold text-slate-500 mb-1">Buscar texto / encargo:</label>
+              <div class="flex gap-1.5">
+                <input type="text" value="${String(q).replace(/"/g, '&quot;')}" oninput="updateLogFilters({ search: this.value })"
+                  placeholder="Ej: 5a, Ana, boletín..."
+                  class="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-slate-50" />
+                ${(fSess !== 'ALL' || fTeam !== 'ALL' || fType !== 'ALL' || q) ? `
+                  <button type="button" onclick="resetLogFilters()" title="Limpiar filtros"
+                    class="px-3 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold">
+                    ✕
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+          </div>
 
-        // Guardar cambios de equipo en Firestore
-        if (Object.keys(teamUpdates).length > 0) {
-          await saveTeamUpdate(teamCode, teamUpdates);
-        }
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+            <span class="text-slate-600">
+              Mostrando <strong>${filtered.length}</strong> de ${allLogs.length} operaciones registradas
+            </span>
+            <span class="font-mono-num text-slate-600">
+              Flujo neto filtrado: <strong class="${totalNetFiltered >= 0 ? 'text-emerald-700' : 'text-rose-700'}">${totalNetFiltered >= 0 ? '+' : ''}${formatCurrency(totalNetFiltered)}</strong>
+            </span>
+          </div>
+        </div>
 
-        if (!skipConfirm) {
-          showToast(`✅ Reseteo aplicado y guardado en Firebase para ${team.name}.`, 'success');
-          renderApp();
-        }
-      } catch (err) {
-        console.error('Error al resetear:', err);
-        if (!skipConfirm) alert('Error al guardar en Firebase: ' + err.message);
-      } finally {
-        if (!skipConfirm) isResettingSectionAdmin = false;
+        <!-- TABLA DE REGISTRO -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          ${filtered.length === 0 ? `
+            <div class="p-10 text-center text-xs text-slate-500 space-y-2">
+              <span class="text-3xl block">📭</span>
+              <p class="font-bold text-slate-700">No hay operaciones que coincidan con los filtros seleccionados.</p>
+              <p>Las entregas de PDF, consultas IA, logotipos, repartos de dividendos y boletines quedarán registrados aquí automáticamente.</p>
+            </div>
+          ` : `
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="bg-slate-900 text-white text-[11px] uppercase tracking-wider">
+                    <th class="py-3 px-3.5">Sesión</th>
+                    <th class="py-3 px-3.5">Fecha y Hora</th>
+                    <th class="py-3 px-3.5">Consultora / Actor</th>
+                    <th class="py-3 px-3.5">Operación</th>
+                    <th class="py-3 px-3.5">Encargo</th>
+                    <th class="py-3 px-3.5">Detalle Completo</th>
+                    <th class="py-3 px-3.5 text-right">Importe</th>
+                    <th class="py-3 px-3.5 text-right">Saldo Tras Op.</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${filtered.map(log => {
+                    const amt = Number(log.amount) || 0;
+                    return `
+                      <tr class="hover:bg-slate-50 align-top">
+                        <td class="py-3 px-3.5 font-mono-num font-bold text-indigo-800 whitespace-nowrap">
+                          Sesión ${log.sessionNumber || 1}
+                        </td>
+                        <td class="py-3 px-3.5 font-mono-num text-slate-500 whitespace-nowrap">
+                          <div>${log.dateStr || '-'}</div>
+                          <div class="text-[11px] text-slate-400">${log.timeStr || '-'}</div>
+                        </td>
+                        <td class="py-3 px-3.5 whitespace-nowrap">
+                          <div class="font-bold text-slate-900">${log.teamName || 'Ministerio'}</div>
+                          ${log.teamCode && log.teamCode !== 'MINISTERIO' ? `<div class="font-mono-num text-[10px] text-slate-400">${log.teamCode}</div>` : ''}
+                        </td>
+                        <td class="py-3 px-3.5 whitespace-nowrap">
+                          <span class="inline-block px-2.5 py-0.5 rounded-lg font-bold text-[11px] ${getBadgeClass(log.actionType)}">
+                            ${log.actionLabel || log.actionType}
+                          </span>
+                        </td>
+                        <td class="py-3 px-3.5 font-mono-num font-extrabold text-slate-700 whitespace-nowrap">
+                          ${log.taskId || '—'}
+                        </td>
+                        <td class="py-3 px-3.5 max-w-md">
+                          <div class="font-bold text-slate-800">${log.summary || ''}</div>
+                          ${log.details ? `<div class="text-[11px] text-slate-500 mt-0.5 leading-relaxed">${log.details}</div>` : ''}
+                        </td>
+                        <td class="py-3 px-3.5 text-right font-mono-num font-extrabold whitespace-nowrap ${amt > 0 ? 'text-emerald-600' : amt < 0 ? 'text-rose-600' : 'text-slate-400'}">
+                          ${amt === 0 ? '0 €' : `${amt > 0 ? '+' : ''}${formatCurrency(amt)}`}
+                        </td>
+                        <td class="py-3 px-3.5 text-right font-mono-num font-bold text-slate-700 whitespace-nowrap">
+                          ${log.balanceAfter !== null && log.balanceAfter !== undefined ? formatCurrency(log.balanceAfter) : '—'}
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    window.exportActivityLogsExcel = function() {
+      const filtered = getFilteredActivityLogs();
+      const sessionsList = getAllKnownSessionsForDropdown();
+      const teams = Object.values(window.appState.teams || {}).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+      const dateTag = new Date().toISOString().slice(0, 10);
+
+      if (!window.XLSX) {
+        // Respaldo CSV si no cargase SheetJS
+        const headers = ['Sesion', 'Fecha', 'Hora', 'Codigo Equipo', 'Consultora', 'Tipo Operacion', 'Encargo', 'Resumen', 'Detalle', 'Importe (EUR)', 'Saldo Posterior (EUR)'];
+        const lines = [headers.join(';')];
+        filtered.forEach(l => {
+          lines.push([
+            `Sesion ${l.sessionNumber || 1}`,
+            l.dateStr || '',
+            l.timeStr || '',
+            l.teamCode || '',
+            `"${(l.teamName || '').replace(/"/g, '""')}"`,
+            `"${(l.actionLabel || '').replace(/"/g, '""')}"`,
+            l.taskId || '',
+            `"${(l.summary || '').replace(/"/g, '""')}"`,
+            `"${(l.details || '').replace(/"/g, '""')}"`,
+            Math.round(Number(l.amount) || 0),
+            l.balanceAfter !== null && l.balanceAfter !== undefined ? Math.round(Number(l.balanceAfter)) : ''
+          ].join(';'));
+        });
+        const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Registro_Sesiones_EcoConsultora_${dateTag}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('Registro exportado en CSV.', 'success');
+        return;
       }
+
+      const wb = window.XLSX.utils.book_new();
+
+      // Pestaña 1: Operaciones Filtradas
+      const opsRows = filtered.map(l => ({
+        'Sesión': `Sesión ${l.sessionNumber || 1}`,
+        'Fecha': l.dateStr || '',
+        'Hora': l.timeStr || '',
+        'Código Equipo': l.teamCode || '',
+        'Consultora / Actor': l.teamName || '',
+        'Tipo Operación': l.actionLabel || l.actionType || '',
+        'Encargo': l.taskId || '',
+        'Resumen': l.summary || '',
+        'Detalle Completo': l.details || '',
+        'Importe (€)': Math.round(Number(l.amount) || 0),
+        'Saldo Posterior (€)': l.balanceAfter !== null && l.balanceAfter !== undefined ? Math.round(Number(l.balanceAfter)) : ''
+      }));
+      const wsOps = window.XLSX.utils.json_to_sheet(opsRows.length ? opsRows : [{ 'Aviso': 'Sin operaciones en el filtro seleccionado' }]);
+      wsOps['!cols'] = [
+        { wch: 11 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 24 },
+        { wch: 20 }, { wch: 10 }, { wch: 38 }, { wch: 48 }, { wch: 14 }, { wch: 18 }
+      ];
+      window.XLSX.utils.book_append_sheet(wb, wsOps, 'Operaciones');
+
+      // Pestaña 2: Resumen por Sesiones
+      const allLogs = window.appState.activityLogs || [];
+      const sessRows = sessionsList.map(s => {
+        const sLogs = allLogs.filter(l => (Number(l.sessionNumber) || 1) === s.sessionNumber);
+        const entregas = sLogs.filter(l => l.actionType === 'ENTREGA_PDF').length;
+        const consultasIa = sLogs.filter(l => l.actionType === 'CONSULTA_IA').length;
+        const flujoNeto = sLogs.reduce((acc, l) => acc + (Number(l.amount) || 0), 0);
+        return {
+          'Nº Sesión': `Sesión ${s.sessionNumber}`,
+          'Descripción': s.label,
+          'Estado': s.isActive ? 'En curso' : 'Archivada',
+          'Total Operaciones': sLogs.length,
+          'Entregas PDF': entregas,
+          'Consultas IA': consultasIa,
+          'Flujo Económico Neto (€)': Math.round(flujoNeto)
+        };
+      });
+      const wsSess = window.XLSX.utils.json_to_sheet(sessRows);
+      wsSess['!cols'] = [{ wch: 12 }, { wch: 34 }, { wch: 12 }, { wch: 18 }, { wch: 14 }, { wch: 14 }, { wch: 24 }];
+      window.XLSX.utils.book_append_sheet(wb, wsSess, 'Resumen Sesiones');
+
+      // Pestaña 3: Saldos Actuales de Equipos
+      const teamRows = teams.map(t => ({
+        'Código': t.code,
+        'Consultora': t.name,
+        'Socios': t.studentNames || `${t.members} socios`,
+        'Trabajos Completados': Object.keys(getTeamBestSubmissions(t.code)).length,
+        'Cuota Mínima': Math.ceil(t.members * 1.5),
+        'Capital Neto Actual (€)': Math.round(t.balance)
+      }));
+      const wsTeams = window.XLSX.utils.json_to_sheet(teamRows);
+      wsTeams['!cols'] = [{ wch: 14 }, { wch: 26 }, { wch: 38 }, { wch: 20 }, { wch: 14 }, { wch: 22 }];
+      window.XLSX.utils.book_append_sheet(wb, wsTeams, 'Saldos Equipos');
+
+      window.XLSX.writeFile(wb, `Registro_Sesiones_EcoConsultora_${dateTag}.xlsx`);
+      showToast('📊 Archivo Excel (.xlsx) descargado con operaciones y sesiones.', 'success');
     };
 
-    window.resetAllTeamsEconomyAdmin = async function() {
-      if (isResettingSectionAdmin) return;
-      if (!confirm('¿Reiniciar la CAJA de TODOS los equipos a 100.000 € y borrar todos los extractos de prueba?')) return;
-      isResettingSectionAdmin = true;
-      try {
-        for (const code of Object.keys(window.appState.teams || {})) {
-          await window.resetTeamSectionAdmin(code, 'economy', true);
-        }
-        if (typeof showToast === 'function') showToast('✅ Todas las cajas reiniciadas a 100.000 € en Firestore.', 'success');
-        renderApp();
-      } finally {
-        isResettingSectionAdmin = false;
+    window.exportActivityLogsPdf = function() {
+      const filtered = getFilteredActivityLogs();
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const fSess = window.appState.logFilterSession || 'ALL';
+      const fTeam = window.appState.logFilterTeam || 'ALL';
+
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        showToast('La librería PDF aún está cargando. Inténtalo en unos segundos.', 'warning');
+        return;
       }
+
+      const { jsPDF } = window.jspdf;
+      const docPdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+
+      docPdf.setFillColor(15, 23, 42);
+      docPdf.rect(0, 0, 297, 24, 'F');
+      docPdf.setTextColor(255, 255, 255);
+      docPdf.setFontSize(14);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.text('EcoConsultora 4º ESO · Registro Oficial de Sesiones y Operaciones', 14, 11);
+
+      docPdf.setFontSize(9);
+      docPdf.setFont('helvetica', 'normal');
+      const filterDesc = `Generado: ${new Date().toLocaleString('es-ES')} | Filtro Sesión: ${fSess === 'ALL' ? 'Todas' : `Sesión ${fSess}`} | Equipo: ${fTeam === 'ALL' ? 'Todos' : fTeam} | Total registros: ${filtered.length}`;
+      docPdf.text(filterDesc, 14, 18);
+
+      const tableRows = filtered.map(l => {
+        const amt = Number(l.amount) || 0;
+        const amtStr = amt === 0 ? '0 €' : `${amt > 0 ? '+' : ''}${Math.round(amt).toLocaleString('es-ES')} €`;
+        const balStr = l.balanceAfter !== null && l.balanceAfter !== undefined ? `${Math.round(Number(l.balanceAfter)).toLocaleString('es-ES')} €` : '—';
+        const fullText = l.details ? `${l.summary || ''}\n${l.details}` : (l.summary || '');
+        return [
+          `S${l.sessionNumber || 1}`,
+          `${l.dateStr || ''}\n${l.timeStr || ''}`,
+          l.teamName || 'Ministerio',
+          l.actionLabel || l.actionType || '',
+          l.taskId || '—',
+          fullText,
+          amtStr,
+          balStr
+        ];
+      });
+
+      if (typeof docPdf.autoTable === 'function') {
+        docPdf.autoTable({
+          startY: 28,
+          head: [['Ses.', 'Fecha/Hora', 'Consultora', 'Operación', 'Enc.', 'Resumen y Detalle', 'Importe', 'Saldo']],
+          body: tableRows.length ? tableRows : [['—', '—', '—', '—', '—', 'Sin operaciones registradas en el filtro actual.', '0 €', '—']],
+          styles: { fontSize: 7.5, cellPadding: 2.2, overflow: 'linebreak', valign: 'top' },
+          headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+          alternateRowStyles: { fillColor: [248, 250, 252] },
+          columnStyles: {
+            0: { cellWidth: 12, halign: 'center' },
+            1: { cellWidth: 22 },
+            2: { cellWidth: 36, fontStyle: 'bold' },
+            3: { cellWidth: 28 },
+            4: { cellWidth: 13, halign: 'center' },
+            5: { cellWidth: 112 },
+            6: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
+            7: { cellWidth: 24, halign: 'right' }
+          },
+          margin: { left: 14, right: 14 }
+        });
+      }
+
+      docPdf.save(`Registro_Sesiones_EcoConsultora_${dateTag}.pdf`);
+      showToast('📑 PDF del registro de sesiones descargado correctamente.', 'success');
     };
 
+    // PANEL PROFESOR: EQUIPOS, CREDENCIALES, ENCARGO URGENTE X2, CLAVE IA Y BOLETÍN
     function renderTeacherTeamsView() {
       const teams = Object.values(window.appState.teams).sort((a, b) => a.code.localeCompare(b.code));
-      const hasApiKey = Boolean((window.appState.geminiApiKey || '').trim());
+      const maskApiKey = (k) => {
+        if (!k || k.length < 10) return k ? 'Configurada' : 'Sin configurar';
+        return `${k.slice(0, 6)}••••••••${k.slice(-4)}`;
+      };
 
       return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div class="lg:col-span-7 space-y-5">
-            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-              <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div class="lg:col-span-7 space-y-6">
+            <!-- MOTOR IA GEMINI -->
+            <div class="bg-slate-900 text-white rounded-2xl p-6 shadow-sm border border-slate-800">
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <h2 class="text-base font-bold text-emerald-400">🤖 Motor de Evaluación e IA (Gemini API Key)</h2>
+                <span class="font-mono-num text-[11px] px-2.5 py-0.5 rounded-full ${window.appState.geminiApiKey ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'}">
+                  ${window.appState.geminiApiKey ? `Conectada (${maskApiKey(window.appState.geminiApiKey)})` : 'Modo Evaluación Local'}
+                </span>
+              </div>
+              <p class="text-xs text-slate-300 mb-3 leading-relaxed">
+                Introduce tu clave gratuita de <strong>Google AI Studio</strong> (<code>AIza...</code>) para activar la evaluación multimodal con visión artificial, chat técnico y generación de preguntas personalizadas sobre cada PDF.
+              </p>
+              <form id="gemini-key-form" class="flex flex-col sm:flex-row gap-2">
+                <input type="password" id="gemini-api-key-input" value="${window.appState.geminiApiKey || ''}"
+                  placeholder="Pega aquí tu clave API de Google AI Studio (AIzaSy...)"
+                  class="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white font-mono-num focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shrink-0">
+                  Guardar Clave IA
+                </button>
+              </form>
+            </div>
+
+            <!-- ENCARGO URGENTE FLASH X2 -->
+            <div class="bg-white rounded-2xl border border-orange-200 p-6 shadow-sm">
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <h2 class="text-base font-bold text-slate-900">⚡ Encargo Urgente Flash (Facturación Doble x2)</h2>
+                ${window.appState.flashTaskId ? `<span class="px-2.5 py-0.5 rounded-full bg-orange-500 text-slate-950 text-[11px] font-extrabold">Activo: ${window.appState.flashTaskId}</span>` : ''}
+              </div>
+              <p class="text-xs text-slate-500 mb-3">Selecciona un encargo poco demandado para duplicar temporalmente su tarifa por punto en toda la clase.</p>
+              <div class="flex flex-col sm:flex-row gap-2">
+                <select id="flash-task-selector" class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold">
+                  <option value="">— Ningún encargo urgente activo —</option>
+                  ${window.TASKS_CATALOG.map(t => `
+                    <option value="${t.id}" ${window.appState.flashTaskId === t.id ? 'selected' : ''}>
+                      ${t.id} (${t.levelName}) · ${t.title} [Normal: ${formatCurrency(t.rate)}/pto → x2: ${formatCurrency(t.rate * 2)}/pto]
+                    </option>
+                  `).join('')}
+                </select>
+                <button type="button" onclick="setFlashTask(document.getElementById('flash-task-selector').value)"
+                  class="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-slate-950 text-xs font-extrabold shrink-0">
+                  Aplicar Tarifa x2
+                </button>
+              </div>
+            </div>
+
+            <!-- GESTIÓN DE EQUIPOS -->
+            <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+              <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div>
-                  <h2 class="text-lg font-bold text-slate-900">Consultoras Registradas (${teams.length})</h2>
-                  <p class="text-xs text-slate-500">Gestiona los grupos, integrantes y resetea por separado caja, logotipo, trabajos o dividendos.</p>
+                  <h2 class="text-base font-bold text-slate-900">Gestión de Consultoras y Tarjetas Secretas</h2>
+                  <p class="text-xs text-slate-500">Cada grupo tiene un código privado único. Pulsa en "Editar" para actualizar los nombres reales de los alumnos.</p>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" onclick="window.resetAllTeamsEconomyAdmin()" class="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition">
-                    💶 Resetear Caja (Todos)
-                  </button>
-                  <button type="button" onclick="openPrintableCardsModal()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">
-                    🖨️ Tarjetas de Acceso
-                  </button>
-                </div>
+                <button type="button" onclick="openPrintSecretCardsModal()"
+                  class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition">
+                  🖨️ Imprimir Tarjetas Secretas
+                </button>
               </div>
 
-              <div class="space-y-3 mb-5">
+              <div class="space-y-3 mb-6">
                 ${teams.map(t => {
-                  const votedCount = Object.keys(window.appState.peerEvaluations[t.code] || {}).length;
-                  const studentsCount = getTeamStudentList(t).length;
-                  const hasLogo = Boolean(t.logoConfig?.configured || t.logoConfig?.imageUrl);
+                  const teamEvals = window.appState.peerEvaluations[t.code] || {};
+                  const evalCount = Object.keys(teamEvals).length;
+                  const students = getTeamStudentList(t);
+                  const peerAverages = students.map(st => {
+                    const scores = Object.values(teamEvals).map(ev => Number(ev[st]) || 0);
+                    const avg = scores.length > 0 ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) : '-';
+                    return `${st.split(' ')[0]}: ${avg}`;
+                  }).join(' | ');
+
                   return `
-                    <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                    <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
                       <div class="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <div class="flex items-center gap-2">
-                            <span class="font-mono-num font-extrabold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">${t.code}</span>
-                            <strong class="text-slate-900">${t.name}</strong>
-                            <span class="font-mono-num text-[10px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
-                              Dividendos: ${votedCount}/${studentsCount}
-                            </span>
-                          </div>
-                          <p class="text-[11px] text-slate-500 mt-1">${t.members} socios: ${t.studentNames || 'Sin nombres'}</p>
+                          <span class="font-mono-num font-bold px-2.5 py-1 rounded bg-slate-900 text-emerald-400 mr-2">${t.code}</span>
+                          <strong class="text-slate-900 text-sm">${t.name}</strong>
+                          <span class="text-slate-500 ml-2">(${t.members} miembros · Cuota: ${Math.ceil(t.members * 1.5)})</span>
                         </div>
-                        <span class="font-mono-num font-extrabold text-sm text-slate-900">${formatCurrency(t.balance)}</span>
+                        <div class="flex items-center gap-2">
+                          <span class="font-mono-num font-bold text-emerald-700">${formatCurrency(t.balance)}</span>
+                          <button type="button" onclick="openEditTeamModal('${t.code}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold">
+                            ✏️ Editar
+                          </button>
+                          <button type="button" onclick="deleteTeamAdmin('${t.code}')" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold">
+                            Eliminar
+                          </button>
+                        </div>
                       </div>
-
-                      <div class="pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-1.5">
-                        <span class="text-[10px] font-bold uppercase text-slate-400 mr-1">Resetear:</span>
-                        <button type="button" onclick="window.resetTeamSectionAdmin('${t.code}', 'economy')"
-                          title="Reiniciar saldo a 100.000 € y limpiar extracto de este grupo"
-                          class="px-2 py-1 rounded-lg font-bold transition bg-amber-100 hover:bg-amber-200 text-amber-900">
-                          💶 Caja (100k)
-                        </button>
-                        <button type="button" onclick="window.resetTeamSectionAdmin('${t.code}', 'logo')"
-                          title="Borrar logotipo y tasación IA de este grupo"
-                          class="px-2 py-1 rounded-lg font-bold transition ${hasLogo ? 'bg-sky-100 hover:bg-sky-200 text-sky-900' : 'bg-slate-100 hover:bg-slate-200 text-slate-600'}">
-                          🎨 Logotipo
-                        </button>
-                        <button type="button" onclick="window.resetTeamSectionAdmin('${t.code}', 'deliverables')"
-                          title="Borrar trabajos entregados y correcciones de este grupo"
-                          class="px-2 py-1 rounded-lg font-bold transition bg-purple-100 hover:bg-purple-200 text-purple-900">
-                          📄 Trabajos
-                        </button>
-                        <button type="button" onclick="resetTeamDividendsAdmin('${t.code}')" ${votedCount === 0 ? 'disabled' : ''}
-                          title="Reiniciar votos de reparto de dividendos de este grupo"
-                          class="px-2 py-1 rounded-lg font-bold transition ${votedCount > 0 ? 'bg-indigo-100 hover:bg-indigo-200 text-indigo-800' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}">
-                          🔄 Dividendos
-                        </button>
-                        <button type="button" onclick="window.resetTeamSectionAdmin('${t.code}', 'all')"
-                          title="Resetear todo el progreso de este equipo"
-                          class="px-2 py-1 rounded-lg font-bold transition bg-slate-200 hover:bg-slate-300 text-slate-800">
-                          🧹 Todo
-                        </button>
-                        <button type="button" onclick="deleteTeamAdmin('${t.code}')" class="ml-auto px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold">
-                          Eliminar
-                        </button>
+                      <div class="text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70">
+                        <span>👥 <strong>Socios:</strong> ${t.studentNames || 'Sin nombres registrados'}</span>
+                        <span class="text-indigo-700 font-semibold">
+                          🤝 Dividendos (${evalCount}/${t.members}): ${evalCount > 0 ? peerAverages : 'Pendiente'}
+                        </span>
                       </div>
                     </div>
                   `;
@@ -3921,165 +4455,253 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
               </div>
 
               <form id="create-team-form" class="pt-4 border-t border-slate-100 space-y-3">
-                <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-600">➕ Dar de Alta Nueva Consultora</h3>
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <input type="text" id="new-team-name" placeholder="Nombre consultora" required class="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-300 text-xs" />
-                  <input type="number" id="new-team-members" min="2" max="6" value="4" required class="px-3 py-2 rounded-xl border border-slate-300 text-xs" />
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Dar de Alta Nueva Consultora</h3>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                  <input type="text" id="new-team-code" placeholder="Clave (ej. ECO-05-841)" required
+                    class="sm:col-span-4 px-3 py-2 rounded-xl border border-slate-300 font-mono-num uppercase text-xs" />
+                  <input type="text" id="new-team-name" placeholder="Nombre de la Consultora" required
+                    class="sm:col-span-5 px-3 py-2 rounded-xl border border-slate-300 text-xs" />
+                  <input type="number" id="new-team-members" value="4" min="2" max="6" required title="Número de socios"
+                    class="sm:col-span-3 px-3 py-2 rounded-xl border border-slate-300 font-mono-num text-xs" />
                 </div>
-                <input type="text" id="new-team-students" placeholder="Nombres alumnos separados por comas (ej: Ana, Luis, Marta)" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" />
-                <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
-                  Crear Consultora con 100.000 €
-                </button>
+                <div class="flex flex-col sm:flex-row gap-2.5">
+                  <input type="text" id="new-team-students" placeholder="Nombres de los socios separados por comas (ej. Laura, Marcos, Sofía, Daniel)"
+                    class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs" />
+                  <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0">
+                    + Crear Equipo
+                  </button>
+                </div>
               </form>
             </div>
           </div>
 
-          <div class="lg:col-span-5 space-y-5">
-            <!-- MOTOR IA EN FIRESTORE (OCULTO PARA GITHUB) -->
-            <div class="bg-white rounded-2xl border ${hasApiKey ? 'border-emerald-300' : 'border-amber-400 ring-2 ring-amber-200'} p-5 shadow-sm">
-              <div class="flex items-center justify-between mb-1">
-                <h2 class="text-base font-bold text-slate-900">🤖 Motor Gemini IA (Firestore)</h2>
-                <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold ${hasApiKey ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">
-                  ${hasApiKey ? 'Conectada (Gemini 2.5 Flash) ✓' : 'Pendiente'}
-                </span>
-              </div>
-              <p class="text-xs text-slate-500 mb-3">
-                Pega aquí tu clave API de Google AI Studio. Se guarda únicamente en tu base de datos privada de Firestore (nunca en GitHub) y activa el chat técnico, la corrección de PDFs y las preguntas de defensa personalizadas.
-              </p>
-              <div class="flex gap-2">
-                <input type="password" id="gemini-api-key-input" value="${window.appState.geminiApiKey || ''}" placeholder="AIzaSy..."
-                  class="flex-1 px-3 py-2 rounded-xl border border-slate-300 font-mono-num text-xs" />
-                <button type="button" onclick="saveGeminiApiKeyToFirestore()"
-                  class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0">
-                  Guardar
+          <div class="lg:col-span-5 space-y-6">
+            <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <h2 class="text-base font-bold text-slate-900">📢 Boletín Oficial y Sanciones / Subvenciones</h2>
+                <button type="button" onclick="openBulletinHistoryModal()"
+                  class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-extrabold transition">
+                  📜 Histórico (${(window.appState.protocolEvents || []).length})
                 </button>
               </div>
-            </div>
+              <p class="text-xs text-slate-500 mb-4">Publica una resolución oficial y aplica una bonificación o multa económica al instante.</p>
 
-            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-              <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
-                <h2 class="text-base font-bold text-slate-900">📢 Boletín Oficial y Ajustes de Mercado</h2>
-                <div class="flex items-center gap-1.5">
-                  <button type="button" onclick="openBulletinHistoryModal()"
-                    class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-extrabold transition">
-                    📜 Histórico (${window.appState.protocolEvents.length})
-                  </button>
+              ${(window.appState.protocolEvents || []).length > 0 ? `
+                <div class="mb-4 p-3 rounded-xl border ${window.appState.bulletinBannerVisible ? 'bg-amber-50 border-amber-200' : 'bg-slate-50 border-slate-200'} flex items-center justify-between gap-2 text-xs">
+                  <span class="font-semibold text-slate-700">
+                    Franja superior en pantalla: <strong>${window.appState.bulletinBannerVisible ? 'Visible 📢' : 'Oculta 👁️‍🗨️'}</strong>
+                  </span>
                   <button type="button" onclick="toggleBulletinBannerVisibility(${!window.appState.bulletinBannerVisible})"
-                    class="px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${window.appState.bulletinBannerVisible ? 'bg-slate-900 text-amber-300 border-slate-900 hover:bg-slate-800' : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'}">
-                    ${window.appState.bulletinBannerVisible ? '👁️ Visible' : '👁️‍🗨️ Oculto'}
+                    class="px-3 py-1 rounded-lg font-bold transition ${window.appState.bulletinBannerVisible ? 'bg-slate-800 text-white hover:bg-slate-700' : 'bg-amber-400 text-slate-950 hover:bg-amber-500'}">
+                    ${window.appState.bulletinBannerVisible ? 'Ocultar aviso' : 'Volver a mostrar'}
                   </button>
                 </div>
-              </div>
-              <p class="text-xs text-slate-500 mb-4">Aplica subvenciones, ecotasas o publica un encargo urgente flash x2. Puedes ocultar la franja superior sin borrar el histórico.</p>
+              ` : ''}
 
-              <form id="global-event-form" class="space-y-3 mb-5">
-                <input type="text" id="event-title-input" placeholder="Título (ej: Subvención I+D Solar)" required class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" />
-                <input type="text" id="event-desc-input" placeholder="Descripción breve..." required class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" />
-                <div class="grid grid-cols-2 gap-2.5">
-                  <select id="event-target-select" class="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white">
-                    <option value="ALL">Todos los equipos</option>
-                    ${teams.map(t => `<option value="${t.code}">${t.name}</option>`).join('')}
+              <form id="protocol-event-form" class="space-y-3 text-xs">
+                <div>
+                  <label class="block font-bold text-slate-700 mb-1">Destinatario</label>
+                  <select id="event-target" class="w-full px-3 py-2 rounded-xl border border-slate-300">
+                    <option value="ALL">Todos los equipos de la clase</option>
+                    ${teams.map(t => `<option value="${t.code}">${t.name} (${t.code})</option>`).join('')}
                   </select>
-                  <input type="number" id="event-amount-input" value="5000" step="500" required class="px-3 py-2 rounded-xl border border-slate-300 font-mono-num text-xs" />
                 </div>
-                <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
-                  Publicar y Transferir Importe
+                <div>
+                  <label class="block font-bold text-slate-700 mb-1">Título de la Resolución</label>
+                  <input type="text" id="event-title" placeholder="Ej. Subvención Europeo Hidrógeno / Multa Ruido" required
+                    class="w-full px-3 py-2 rounded-xl border border-slate-300" />
+                </div>
+                <div>
+                  <label class="block font-bold text-slate-700 mb-1">Descripción</label>
+                  <input type="text" id="event-desc" placeholder="Motivo del ajuste..." required
+                    class="w-full px-3 py-2 rounded-xl border border-slate-300" />
+                </div>
+                <div>
+                  <label class="block font-bold text-slate-700 mb-1">Importe en Euros (+ ingreso / - multa)</label>
+                  <input type="number" id="event-amount" value="3000" step="500" required
+                    class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-num" />
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold">
+                  Publicar y Ejecutar Movimiento
                 </button>
               </form>
-
-              <div class="pt-4 border-t border-slate-100 space-y-3">
-                <div>
-                  <label class="block text-xs font-bold text-slate-700 mb-1">⚡ Encargo Urgente Flash (Tarifa x2)</label>
-                  <select onchange="setFlashTask(this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white">
-                    <option value="">Ningún encargo urgente activo</option>
-                    ${window.TASKS_CATALOG.map(t => `<option value="${t.id}" ${window.appState.flashTaskId === t.id ? 'selected' : ''}>${t.id} — ${t.title}</option>`).join('')}
-                  </select>
-                </div>
-
-                <div>
-                  <label class="block text-xs font-bold text-slate-700 mb-1">🔑 Clave Maestra Profesor</label>
-                  <div class="flex gap-2">
-                    <input type="text" id="teacher-code-input" value="${window.appState.teacherSecretCode}" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 font-mono-num text-xs uppercase" />
-                    <button type="button" onclick="updateTeacherSecretCode()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Guardar</button>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
         </div>
       `;
     }
 
-    window.resetTeamDividendsAdmin = async function(teamCode) {
+    window.openEditTeamModal = function(teamCode) {
       const team = window.appState.teams[teamCode];
       if (!team) return;
-      delete window.appState.peerEvaluations[teamCode];
+      showModal(`
+        <div class="p-6 sm:p-8 overflow-y-auto">
+          <span class="px-3 py-1 rounded-full bg-indigo-100 text-indigo-900 text-xs font-extrabold">✏️ Editar Consultora</span>
+          <h3 class="text-lg font-bold text-slate-900 mt-2 mb-4">${team.code}</h3>
+          <div class="space-y-3 text-xs mb-6">
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">Nombre de la Consultora:</label>
+              <input type="text" id="edit-team-name" value="${String(team.name || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold" />
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">Número de Socios:</label>
+              <input type="number" id="edit-team-members" value="${team.members}" min="2" max="6" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono-num" />
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">Nombres de los Alumnos (separados por comas):</label>
+              <textarea id="edit-team-students" rows="2" class="w-full p-3 rounded-xl border border-slate-300">${team.studentNames || ''}</textarea>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <button type="button" onclick="resetTeamPeerEvals('${team.code}')"
+              class="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold">
+              🔄 Reiniciar votos de dividendos
+            </button>
+            <div class="flex gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700">Cancelar</button>
+              <button type="button" onclick="saveEditedTeam('${team.code}')" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Guardar Cambios</button>
+            </div>
+          </div>
+        </div>
+      `);
+    };
+
+    window.resetTeamPeerEvals = async function(teamCode) {
+      window.appState.peerEvaluations[teamCode] = {};
       if (!useLocalFallback && currentUser) {
         await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', teamCode));
       }
-      showToast(`🔄 Reparto de dividendos reiniciado para ${team.name}.`, 'success');
+      await logActivityEvent({
+        actionType: 'RESET',
+        actionLabel: 'Reinicio Dividendos',
+        teamCode,
+        teamName: window.appState.teams[teamCode]?.name || teamCode,
+        summary: 'Votos de reparto de dividendos reiniciados por el docente'
+      });
+      showToast('Votos de reparto de dividendos reiniciados para este equipo.', 'info');
+      closeModal();
       renderApp();
     };
 
-    window.saveGeminiApiKeyToFirestore = async function() {
-      const val = document.getElementById('gemini-api-key-input')?.value?.trim() || '';
-      window.appState.geminiApiKey = val;
-      discoveredAvailableModels = null;
-      if (!useLocalFallback && currentUser) {
-        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { geminiApiKey: val }, { merge: true });
-      }
-      if (val) {
-        await discoverActiveGeminiModels();
-      }
-      showToast(val ? '🤖 Clave API de Gemini guardada y sincronizada en Firestore.' : 'Clave API de Gemini eliminada.', val ? 'success' : 'info');
+    window.saveEditedTeam = async function(teamCode) {
+      const name = document.getElementById('edit-team-name').value.trim();
+      const members = Math.max(2, Math.min(6, parseInt(document.getElementById('edit-team-members').value) || 4));
+      const studentNames = document.getElementById('edit-team-students').value.trim();
+      if (!name) return;
+      await saveTeamUpdate(teamCode, { name, members, studentNames });
+      await logActivityEvent({
+        actionType: 'EQUIPOS',
+        actionLabel: 'Edición Equipo',
+        teamCode,
+        teamName: name,
+        summary: `Datos de equipo actualizados (${members} socios)`,
+        details: studentNames ? `Integrantes: ${studentNames}` : ''
+      });
+      closeModal();
+      showToast('Datos del equipo actualizados.', 'success');
       renderApp();
+    };
+
+    window.openPrintSecretCardsModal = function() {
+      const teams = Object.values(window.appState.teams).sort((a, b) => a.code.localeCompare(b.code));
+      showModal(`
+        <div class="p-6 sm:p-8 overflow-y-auto">
+          <div class="flex items-center justify-between mb-4">
+            <div>
+              <h3 class="text-lg font-extrabold text-slate-900">Tarjetas Confidenciales de Acceso</h3>
+              <p class="text-xs text-slate-500">Recorta y entrega cada tarjeta exclusivamente a los miembros de su consultora.</p>
+            </div>
+            <button type="button" onclick="window.print()" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">
+              🖨️ Imprimir / Guardar PDF
+            </button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
+            ${teams.map(t => `
+              <div class="p-4 rounded-2xl border-2 border-dashed border-slate-400 bg-slate-50">
+                <div class="text-[10px] uppercase tracking-wider font-bold text-emerald-700 mb-1">EcoConsultora San Jerónimo · 4º ESO</div>
+                <div class="text-base font-extrabold text-slate-900">${t.name}</div>
+                <div class="text-[11px] text-slate-600 mb-2">${t.studentNames || `${t.members} socios`}</div>
+                <div class="p-2 rounded-xl bg-slate-900 text-center">
+                  <span class="block text-[10px] text-slate-400 uppercase">Clave Secreta</span>
+                  <span class="font-mono-num text-base font-extrabold text-emerald-400 tracking-wider">${t.code}</span>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+          <div class="flex justify-end">
+            <button type="button" onclick="closeModal()" class="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">Cerrar</button>
+          </div>
+        </div>
+      `);
     };
 
     function attachDynamicForms() {
-      const createForm = document.getElementById('create-team-form');
-      if (createForm) {
-        createForm.onsubmit = async (e) => {
+      const geminiForm = document.getElementById('gemini-key-form');
+      if (geminiForm) {
+        geminiForm.addEventListener('submit', async (e) => {
           e.preventDefault();
+          const newKey = document.getElementById('gemini-api-key-input').value.trim();
+          window.appState.geminiApiKey = newKey;
+          discoveredAvailableModels = null;
+          if (!useLocalFallback && currentUser) {
+            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { geminiApiKey: newKey }, { merge: true });
+          }
+          showToast(newKey ? 'Clave API de Gemini guardada.' : 'Clave API eliminada.', 'success');
+          renderApp();
+        });
+      }
+
+      const createTeamForm = document.getElementById('create-team-form');
+      if (createTeamForm) {
+        createTeamForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const code = document.getElementById('new-team-code').value.trim().toUpperCase();
           const name = document.getElementById('new-team-name').value.trim();
           const members = parseInt(document.getElementById('new-team-members').value) || 4;
           const studentNames = document.getElementById('new-team-students').value.trim();
-          const idxNum = String(Object.keys(window.appState.teams).length + 1).padStart(2, '0');
-          const pin = Math.floor(100 + Math.random() * 900);
-          const code = `ECO-${idxNum}-${pin}`;
-          const initials = name.slice(0, 2).toUpperCase();
-
+          if (!code || !name || window.appState.teams[code]) {
+            showToast('Código duplicado o datos inválidos.', 'error');
+            return;
+          }
           const newTeam = {
-            code,
-            name,
-            members,
-            studentNames,
-            balance: 100000,
-            logoConfig: { configured: false, imageUrl: createDefaultLogoSvg('#065f46', '#34d399', initials), colors: 1, texts: 1, shapes: 1, cost: 0 },
-            ledger: [{ date: 'Inicio', desc: 'Capital social inicial', amount: 100000, type: 'IN' }]
+            code, name, members, studentNames, balance: 100000,
+            logoConfig: { configured: false, imageUrl: createDefaultLogoSvg('#065f46', '#34d399', code.slice(-2)), colors: 1, texts: 1, shapes: 1, cost: 0 },
+            ledger: [{ date: 'Alta', desc: 'Capital social inicial', amount: 100000, type: 'IN' }]
           };
           window.appState.teams[code] = newTeam;
           if (!useLocalFallback && currentUser) {
             await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teams', code), newTeam);
           }
-          showToast(`Consultora ${name} creada (${code}).`, 'success');
+          await logActivityEvent({
+            actionType: 'EQUIPOS',
+            actionLabel: 'Alta Equipo',
+            teamCode: code,
+            teamName: name,
+            summary: `Nueva consultora dada de alta (${members} socios · 100.000 €)`,
+            details: studentNames ? `Integrantes: ${studentNames}` : '',
+            amount: 100000,
+            balanceAfter: 100000
+          });
+          showToast(`Consultora "${name}" creada.`, 'success');
           renderApp();
-        };
+        });
       }
 
-      const eventForm = document.getElementById('global-event-form');
+      const eventForm = document.getElementById('protocol-event-form');
       if (eventForm) {
-        eventForm.onsubmit = async (e) => {
+        eventForm.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const title = document.getElementById('event-title-input').value.trim();
-          const desc = document.getElementById('event-desc-input').value.trim();
-          const target = document.getElementById('event-target-select').value;
-          const amount = parseInt(document.getElementById('event-amount-input').value) || 0;
+          const target = document.getElementById('event-target').value;
+          const title = document.getElementById('event-title').value.trim();
+          const desc = document.getElementById('event-desc').value.trim();
+          const amount = parseInt(document.getElementById('event-amount').value) || 0;
           const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-          const targets = target === 'ALL' ? Object.values(window.appState.teams) : [window.appState.teams[target]].filter(Boolean);
-          for (const t of targets) {
+          const targetTeams = target === 'ALL' ? Object.values(window.appState.teams) : [window.appState.teams[target]].filter(Boolean);
+          for (const t of targetTeams) {
+            const newBalance = Math.max(0, t.balance + amount);
             const newLedger = [{ date: nowTime, desc: `${title}: ${desc}`, amount, type: amount >= 0 ? 'IN' : 'OUT' }, ...(t.ledger || [])];
-            await saveTeamUpdate(t.code, { balance: t.balance + amount, ledger: newLedger });
+            await saveTeamUpdate(t.code, { balance: newBalance, ledger: newLedger });
           }
 
           const evObj = { id: `ev-${Date.now()}`, title, desc, amount, target, createdAt: Date.now() };
@@ -4090,63 +4712,46 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
             await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'protocol_events', evObj.id), evObj);
             await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { bulletinBannerVisible: true }, { merge: true });
           }
-          showToast('Boletín oficial publicado y saldos actualizados.', 'success');
+          const targetLabel = target === 'ALL' ? 'Todos los equipos' : (window.appState.teams[target]?.name || target);
+          await logActivityEvent({
+            actionType: 'BOLETIN',
+            actionLabel: amount >= 0 ? 'Boletín / Subvención' : 'Boletín / Sanción',
+            teamCode: target === 'ALL' ? 'MINISTERIO' : target,
+            teamName: target === 'ALL' ? `Todos (${targetTeams.length} equipos)` : targetLabel,
+            summary: `${title} (${amount >= 0 ? '+' : ''}${formatCurrency(amount)})`,
+            details: desc,
+            amount: target === 'ALL' ? amount * targetTeams.length : amount,
+            balanceAfter: target !== 'ALL' && targetTeams[0] ? Math.max(0, targetTeams[0].balance) : null
+          });
+          showToast('Resolución publicada en el Boletín Oficial.', 'success');
           renderApp();
-        };
+        });
       }
     }
 
-    window.deleteTeamAdmin = async function(teamCode) {
-      const targetTeam = window.appState.teams[teamCode];
-      if (!targetTeam) return;
-      if (!confirm(`¿Seguro que quieres eliminar definitivamente la consultora "${targetTeam.name}" (${teamCode})?`)) return;
-      delete window.appState.teams[teamCode];
+    window.deleteTeamAdmin = async function(code) {
+      const deletedTeam = window.appState.teams[code];
+      delete window.appState.teams[code];
       if (!useLocalFallback && currentUser) {
-        await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teams', teamCode));
+        await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teams', code));
       }
-      showToast('Consultora eliminada.', 'info');
+      await logActivityEvent({
+        actionType: 'EQUIPOS',
+        actionLabel: 'Baja Equipo',
+        teamCode: code,
+        teamName: deletedTeam?.name || code,
+        summary: `Consultora ${deletedTeam?.name || code} eliminada por el Ministerio`
+      });
+      showToast(`Equipo ${code} eliminado.`, 'info');
       renderApp();
     };
 
-    window.updateTeacherSecretCode = async function() {
-      const val = document.getElementById('teacher-code-input')?.value?.trim().toUpperCase();
-      if (!val) return;
-      window.appState.teacherSecretCode = val;
-      if (!useLocalFallback && currentUser) {
-        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { teacherCode: val }, { merge: true });
-      }
-      showToast(`Clave maestra actualizada a ${val}.`, 'success');
-    };
-
-    window.openPrintableCardsModal = function() {
-      const teams = Object.values(window.appState.teams).sort((a, b) => a.code.localeCompare(b.code));
-      showModal(`
-        <div class="p-6 sm:p-8 overflow-y-auto">
-          <h3 class="text-lg font-bold text-slate-900 mb-1">Tarjetas Confidenciales de Acceso</h3>
-          <p class="text-xs text-slate-500 mb-4">Entrega cada código únicamente a los miembros de su consultora.</p>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
-            ${teams.map(t => `
-              <div class="p-4 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50">
-                <p class="text-[10px] font-bold uppercase text-emerald-700">EcoConsultora San Jerónimo</p>
-                <h4 class="font-extrabold text-slate-900 text-sm">${t.name}</h4>
-                <p class="font-mono-num text-base font-extrabold text-slate-900 bg-white px-3 py-1.5 rounded-lg border border-slate-200 my-2 text-center">${t.code}</p>
-                <p class="text-[11px] text-slate-500 truncate">${t.studentNames || `${t.members} socios`}</p>
-              </div>
-            `).join('')}
-          </div>
-          <div class="flex justify-end gap-2">
-            <button type="button" onclick="window.print()" class="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">🖨️ Imprimir</button>
-            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">Cerrar</button>
-          </div>
-        </div>
-      `);
-    };
-
-    // INTEGRACIÓN CON GEMINI (DIRECTOR TÉCNICO IA + AUDITORÍA ESTRUCTURADA DE PDF Y DEFENSA DUAL ±5%)
+    // CONSULTOR IA CON PERSISTENCIA POR EQUIPO Y TRABAJO
     window.sendAiMentorQuery = async function(event, taskId) {
       event.preventDefault();
-      const input = document.getElementById('ai-chat-input');
-      const question = input?.value?.trim();
+      const inputEl = document.getElementById('ai-chat-input');
+      const btnEl = document.getElementById('ai-chat-submit');
+      const question = inputEl.value.trim();
       if (!question) return;
 
       const team = window.appState.teams[window.appState.currentTeamCode];
@@ -4155,8 +4760,6 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       const used = (team.aiQueriesByTask && team.aiQueriesByTask[taskId] !== undefined)
         ? team.aiQueriesByTask[taskId]
         : (window.appState.aiQueriesUsed[wsKey] || 0);
-      const nextUsed = used + 1;
-      const updatedQueriesMap = { ...(team.aiQueriesByTask || {}), [taskId]: nextUsed };
 
       if (used >= 2) {
         if (team.balance < task.aiExtraCost) {
@@ -4164,357 +4767,229 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
           return;
         }
         const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        const newLedger = [{ date: nowTime, desc: `Consulta extra Director Técnico IA (${task.id})`, amount: -task.aiExtraCost, type: 'OUT' }, ...(team.ledger || [])];
-        await saveTeamUpdate(team.code, { balance: team.balance - task.aiExtraCost, ledger: newLedger, aiQueriesByTask: updatedQueriesMap });
+        const nextQueries = used + 1;
+        const nextAiMap = { ...(team.aiQueriesByTask || {}), [taskId]: nextQueries };
+        const nextBalAfterAi = team.balance - task.aiExtraCost;
+        await saveTeamUpdate(team.code, {
+          balance: nextBalAfterAi,
+          aiQueriesByTask: nextAiMap,
+          ledger: [{ date: nowTime, desc: `Consulta extra Director Técnico IA (${taskId})`, amount: -task.aiExtraCost, type: 'OUT' }, ...(team.ledger || [])]
+        });
+        window.appState.aiQueriesUsed[wsKey] = nextQueries;
+        await logActivityEvent({
+          actionType: 'CONSULTA_IA',
+          actionLabel: 'Consulta IA (Pago)',
+          teamCode: team.code,
+          teamName: team.name,
+          taskId: task.id,
+          summary: `Consulta #${nextQueries} al Director Técnico IA (-${formatCurrency(task.aiExtraCost)})`,
+          details: `Pregunta: «${question.slice(0, 140)}${question.length > 140 ? '...' : ''}»`,
+          amount: -task.aiExtraCost,
+          balanceAfter: nextBalAfterAi
+        });
       } else {
-        await saveTeamUpdate(team.code, { aiQueriesByTask: updatedQueriesMap });
+        const nextQueries = used + 1;
+        const nextAiMap = { ...(team.aiQueriesByTask || {}), [taskId]: nextQueries };
+        await saveTeamUpdate(team.code, { aiQueriesByTask: nextAiMap });
+        window.appState.aiQueriesUsed[wsKey] = nextQueries;
+        await logActivityEvent({
+          actionType: 'CONSULTA_IA',
+          actionLabel: 'Consulta IA (Gratis)',
+          teamCode: team.code,
+          teamName: team.name,
+          taskId: task.id,
+          summary: `Consulta gratuita #${nextQueries}/2 al Director Técnico IA`,
+          details: `Pregunta: «${question.slice(0, 140)}${question.length > 140 ? '...' : ''}»`,
+          amount: 0,
+          balanceAfter: team.balance
+        });
       }
 
-      window.appState.aiQueriesUsed[wsKey] = nextUsed;
-      const prevHistory = window.appState.chatHistory[wsKey] || [];
-      window.appState.chatHistory[wsKey] = [...prevHistory, { role: 'user', text: question }];
-      input.value = '';
+      if (!window.appState.chatHistory[wsKey]) window.appState.chatHistory[wsKey] = [];
+      window.appState.chatHistory[wsKey].push({ role: 'user', text: question });
+      inputEl.value = '';
+      btnEl.disabled = true;
+      btnEl.textContent = '...';
       renderApp();
 
-      const btnAfterRender = document.getElementById('ai-chat-submit');
-      if (btnAfterRender) {
-        btnAfterRender.disabled = true;
-        btnAfterRender.textContent = '...';
-      }
-
-      const systemContext = `Eres el Director Técnico de una consultora ambiental para alumnos de 4º ESO (Cultura Científica).
-Encargo activo: ${task.id} (Estándar ${task.std}) - "${task.title}".
-Descripción del encargo: ${task.brief}
-Extensión recomendada en Canva: ${task.slidesRec}.
-Instrucciones: Responde directamente y de forma específica a la duda concreta del alumno en español (máximo 140 palabras), con rigor científico adaptado a 4º ESO, dando ejemplos, datos o estructura de diapositivas sin redactarles el trabajo entero.`;
-
-      const contentsPayload = [
-        { role: 'user', parts: [{ text: systemContext }] },
-        { role: 'model', parts: [{ text: 'Entendido. Ayudaré al equipo con orientaciones científicas y visuales concretas sobre este encargo.' }] },
-        ...window.appState.chatHistory[wsKey].map(m => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.text }]
-        }))
-      ];
-
-      let replyText = '';
-      try {
-        const data = await fetchGeminiWithModelFallback({
-          contents: contentsPayload,
-          generationConfig: { temperature: 0.65, maxOutputTokens: 350 }
-        });
-        replyText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
-        if (!replyText) throw new Error('Respuesta vacía del modelo.');
-      } catch (err) {
-        console.warn('Error Director Técnico IA:', err.message);
-        replyText = `⚠️ No se pudo conectar con Gemini (${err.message}). Pide al profesor que revise la clave API en su panel.`;
-      }
-
-      window.appState.chatHistory[wsKey].push({ role: 'assistant', text: replyText });
+      const reply = await callGeminiMentorChat(task, question);
+      window.appState.chatHistory[wsKey].push({ role: 'ai', text: reply });
       renderApp();
     };
 
-    async function callGeminiStructuredEval(task, rubric, pdfState, defensePayload) {
-      const rubricText = rubric.map(r => `- ${r.name} (${r.weight}%): ${r.desc}`).join('\n');
-
-      // Comprobación previa determinista de la última diapositiva ("Anexo de Autoría y Uso de IA")
-      const normFullText = (pdfState.extractedText || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      const slidesArray = normFullText.split(/\[diapositiva\s+\d+\]/i).map(s => s.trim()).filter(Boolean);
-      const lastSlideRaw = slidesArray.length > 0 ? slidesArray[slidesArray.length - 1] : normFullText;
-      const hasLastSlideTitle = /(anexo de autoria|diario de prompts|uso de ia|declaracion de autoria)/.test(lastSlideRaw);
-      const hasLastSlideContent = /(prompt|herramienta|canva|chatgpt|gemini|copilot|claude|perplexity|no hemos usado|no se ha usado|sin ayuda de ia|sin uso de ia|autoria propia|100% propio|elaboracion propia)/.test(lastSlideRaw);
-
-      // Si el texto del PDF tiene contenido legible pero falta la diapositiva final de Anexo de Autoría, se anula directamente con 0,0
-      const hasReadablePdfText = normFullText.replace(/\[diapositiva\s+\d+\]/gi, '').trim().length >= 30;
-      if (hasReadablePdfText && (!hasLastSlideTitle || !hasLastSlideContent)) {
-        const missingReason = !hasLastSlideTitle
-          ? `Falta la última diapositiva obligatoria titulada "Anexo de Autoría y Uso de IA" (diapositiva ${pdfState.numPages} de ${pdfState.numPages}).`
-          : 'La diapositiva final de "Anexo de Autoría y Uso de IA" está incompleta: debe indicar expresamente que no se usó IA o detallar herramientas, prompts y modificaciones.';
-        const emptyDefense = [
-          { student: defensePayload.def1, question: defensePayload.q1, answer: defensePayload.ans1 },
-          { student: defensePayload.def2, question: defensePayload.q2, answer: defensePayload.ans2 }
-        ].map(def => {
-          const isBlank = !def.answer || def.answer.trim().length < 12;
-          return {
-            student: def.student,
-            question: def.question,
-            answer: def.answer,
-            rating: isBlank ? 'INCORRECTA' : 'NORMAL',
-            pctChange: isBlank ? -5 : 0,
-            comment: isBlank ? 'Sin respuesta válida en los 30s (-5%).' : 'Defensa registrada, pero trabajo anulado (0,0).'
-          };
-        });
-        return {
-          annulledByAuthorship: true,
-          annulmentReason: missingReason,
-          aiGeneratedPenalty: false,
-          offTopic: false,
-          score: 0.0,
-          feedback: `TRABAJO ANULADO (0,0): ${missingReason}`,
-          visualFeedback: `Se han procesado ${pdfState.numPages} diapositivas, pero falta el Anexo de Autoría obligatorio en la última diapositiva.`,
-          strengths: ['Entrega recibida en formato PDF, pendiente de añadir el Anexo de Autoría en la última diapositiva.'],
-          weaknesses: [missingReason, 'Añade la última diapositiva titulada "Anexo de Autoría y Uso de IA" con tu diario de prompts o declaración de autoría propia y vuelve a enviarlo.'],
-          defenseDetails: emptyDefense,
-          criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: 0.0 }))
-        };
+    async function callGeminiMentorChat(task, userQuestion) {
+      if (!(window.appState.geminiApiKey || '').trim()) {
+        return "⚠️ El profesor aún no ha activado la clave API de Gemini en su panel. Consulta con él o enfoca las diapositivas en: conceptos clave, datos reales y conclusión aplicada.";
       }
+      const prompt = `Eres el Director Técnico de una consultora medioambiental que asesora a alumnos de 4º ESO (15-16 años) en Cultura Científica.
+Encargo: "${task.id}: ${task.title}" (Estándar ${task.std}, extensión recomendada ${task.slidesRec} en Canva).
+Pregunta del equipo: "${userQuestion}"
+Instrucciones: Guía con rigor científico, estructura visual para diapositivas y ejemplos reales, pero NO les redactes el trabajo completo. Máximo 110 palabras en español.`;
 
-      const prompt = `Eres el Tribunal Científico de Cultura Científica de 4º ESO. Evalúa con máximo rigor esta presentación exportada de Canva y la defensa oral de dos alumnos.
+      try {
+        const data = await fetchGeminiWithModelFallback({ contents: [{ role: 'user', parts: [{ text: prompt }] }] });
+        return data.candidates?.[0]?.content?.parts?.[0]?.text || "Enfocad cada diapositiva en una idea visual clara respaldada por un dato científico.";
+      } catch (err) {
+        return `⚠️ No se pudo conectar con Gemini (${err.message}). Revisa la clave API en el panel del profesor.`;
+      }
+    }
 
-ENCARGO SOLICITADO (OBLIGATORIO):
-- Código y Estándar: ${task.id} (Estándar ${task.std})
-- Título exacto: ${task.title}
-- Objetivo específico: ${task.brief}
-- Extensión recomendada: ${task.slidesRec} (Entregadas: ${pdfState.numPages} diapositivas).
+    // AUDITORÍA MULTIMODAL DE PDF (TEXTO + IMÁGENES + DEFENSA DUAL ±5% + ANEXO OBLIGATORIO DE AUTORÍA IA)
+    async function callGeminiStructuredEval(task, rubric, pdfState, defensePayload) {
+      const rubricText = rubric.map(r => `- ${r.name} (Peso: ${r.weight}%): ${r.desc}`).join('\n');
+      const slideNote = task.level === 'AZUL' ? '3-4 diapositivas' : task.level === 'ROJO' ? '5-7 diapositivas' : '8-10 diapositivas';
 
-RÚBRICA OFICIAL ESPECÍFICA DE ESTE TRABAJO:
+      const prompt = `Eres un Tribunal Técnico rigoroso de Cultura Científica (4º ESO). Evalúas el PDF "${pdfState.fileName}" (${pdfState.numPages} diapositivas) del encargo "${task.id}: ${task.title}" (Estándar ${task.std}).
+Criterios específicos de este encargo:
 ${rubricText}
+Extensión esperada: ${slideNote}.
 
-REGLA 1 — AUDITORÍA OBLIGATORIA DEL "ANEXO DE AUTORÍA Y USO DE IA" (CAUSA DE ANULACIÓN CON 0,0):
-1. Revisa específicamente la ÚLTIMA diapositiva del PDF (${pdfState.numPages} diapositivas en total). Debe existir un apartado claro titulado "Anexo de Autoría y Uso de IA" (o "Diario de Prompts / Autoría") donde se declare expresamente:
-   a) Que NO se ha usado IA generativa (declaración de autoría propia), O BIEN
-   b) Qué herramientas de IA se usaron, qué prompts exactos se introdujeron y qué contenido modificaron/verificaron los alumnos.
-2. Si FALTA esta última diapositiva de Anexo de Autoría, o está vacía/incompleta sin declarar ni prompts ni autoría propia, marca "annulledByAuthorship": true, explica el motivo en "annulmentReason", y fija "score": 0.0 y todos los criterios a 0.0.
+Contenido extraído por diapositivas:
+${pdfState.extractedText.slice(0, 7500)}
 
-REGLA 2 — DETECCIÓN DE TRABAJOS GENERADOS ÍNTEGRAMENTE CON IA (TOPE MÁXIMO < 2,5 PUNTOS):
-1. Analiza minuciosamente si el texto de las diapositivas está redactado íntegramente por una IA (ChatGPT, Gemini, Canva Magic Write, Copilot, Gamma, etc.) sin elaboración real del alumno:
-   - Estructura formuláica típica de LLM (introducción genérica, listas simétricas con negritas sistemáticas tipo "**Concepto:** explicación enciclopédica", conectores artificiales como "en conclusión", "cabe destacar", "es fundamental señalar", "impacto multifacético", ausencia de datos reales concretos o vocabulario propio de 4º ESO).
-   - Declaración en el Anexo de Autoría de haber generado todo el contenido con IA, o contradicción entre un texto muy técnico/enciclopédico y una defensa oral pobre, vacía o incapaz de explicar lo que pone en sus propias diapositivas.
-2. Si detectas que el trabajo está hecho íntegramente o casi íntegramente con IA sin reelaboración real del alumnado, marca "aiGeneratedPenalty": true, explica las evidencias concretas en "feedback" y "weaknesses", y fija obligatoriamente la nota global "score" ESTRICTAMENTE POR DEBAJO DE 2,5 (entre 0.5 y 2.4 puntos como máximo, y todos los criterios <= 2.4).
+Defensa Oral Dual (2 alumnos distintos con preguntas específicas sobre su PDF):
+- Defensor 1: ${defensePayload.def1} | Pregunta: "${defensePayload.q1}" | Respuesta: "${defensePayload.ans1 || '(Sin respuesta)'}"
+- Defensor 2: ${defensePayload.def2} | Pregunta: "${defensePayload.q2}" | Respuesta: "${defensePayload.ans2 || '(Sin respuesta)'}"
 
-REGLA 3 — PERTINENCIA TEMÁTICA ESTRICTA:
-1. Verifica si el PDF entregado trata DIRECTAMENTE sobre el encargo "${task.id}: ${task.title}".
-2. Si el alumno ha subido un trabajo correspondiente a OTRO tema del temario o un tema ajeno, marca "offTopic": true, puntúa con 0.0 a 2.4 los criterios no abordados y fija la nota global "score" entre 0.5 y 2.4 máximo.
-3. Si trata parcialmente el tema pero omite la mayoría de los apartados de la rúbrica, suspende proporcionalmente (entre 2.5 y 4.5).
+REGLAS CRÍTICAS DE EVALUACIÓN:
+1. ANULACIÓN OBLIGATORIA POR AUTORÍA Y USO DE IA:
+   - Revisa la ÚLTIMA diapositiva ([Diapositiva ${pdfState.numPages}]) del PDF.
+   - Debe contener obligatoriamente un apartado o diapositiva final titulada "Anexo de Autoría y Uso de IA" (o equivalente claro) donde el equipo declare expresamente: (a) que no ha utilizado IA generativa en la redacción/diseño, O BIEN (b) un diario transparente con las herramientas de IA usadas, los prompts empleados y qué modificaciones propias realizaron.
+   - Si falta esta última diapositiva de Anexo de Autoría y Uso de IA, O si declaran no haberla usado pero se detecta texto copiado/generado por IA sin declarar, marca "annulledByAuthorship": true, "score": 0 y explica el motivo en "annulmentReason".
+2. DETECCIÓN ESTRICTA DE USO ABUSIVO O ÍNTEGRO DE IA SIN REELABORACIÓN:
+   - Analiza el estilo de redacción: si el trabajo está redactado íntegramente o de forma masiva con lenguaje robótico/enciclopédico propio de ChatGPT/Gemini sin reelaboración genuina de alumnos de 4º ESO (incluso aunque lo mencionen de pasada), marca "aiGeneratedPenalty": true y califica ESTRICTAMENTE POR DEBAJO DE 2.5 ("score" <= 2.4).
+3. ADECUACIÓN AL TEMA DEL ENCARGO:
+   - Si el contenido del PDF NO trata sobre el encargo "${task.id}: ${task.title}", marca "offTopic": true y califica con un máximo de 2.5 ("score" <= 2.5).
+4. EVALÚA CADA DEFENSOR POR SEPARADO EN "defenseDetails":
+   - "CORRECTA" (pctChange: 5): responde con precisión demostrando dominio real de su propio PDF.
+   - "NORMAL" (pctChange: 0): respuesta aceptable pero superficial o incompleta.
+   - "INCORRECTA" (pctChange: -5): respuesta errónea, vacía o contradice su propio PDF.
 
-Defensa Relámpago Dual (2 alumnos × 30s):
-- Defensor 1 (${defensePayload.def1}): Pregunta: "${defensePayload.q1}" | Respuesta: "${defensePayload.ans1 || '(Sin respuesta)'}"
-- Defensor 2 (${defensePayload.def2}): Pregunta: "${defensePayload.q2}" | Respuesta: "${defensePayload.ans2 || '(Sin respuesta)'}"
-
-Reglas ESTRICTAS para evaluar cada defensa individualmente:
-- "CORRECTA" (+5%): explica con rigor científico y coherencia con el PDF del equipo.
-- "NORMAL" (0%): respuesta básica o parcial que SÍ responde a la pregunta sin errores graves.
-- "INCORRECTA" (-5%): respuesta vacía ("(Sin respuesta)"), "no sé", evasiva, incoherente, errónea científicamente o que contradice el trabajo. Si un alumno NO contesta, DEBE calificarse siempre como "INCORRECTA" (-5%).
-
-Texto extraído del PDF:
-${pdfState.extractedText.slice(0, 6500)}
-
-Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los criterios de la rúbrica en criterionScores):
+Devuelve EXCLUSIVAMENTE un JSON válido:
 {
   "annulledByAuthorship": false,
   "annulmentReason": "",
   "aiGeneratedPenalty": false,
   "offTopic": false,
-  "score": 7.8,
-  "feedback": "Valoración global rigurosa en 2 frases indicando claramente si responde al encargo y si hay indicios de generación íntegra con IA.",
-  "visualFeedback": "Comentario sobre diseño, síntesis y limpieza visual de las diapositivas en 1 frase.",
-  "strengths": ["Acierto 1", "Acierto 2"],
-  "weaknesses": ["Punto de mejora 1"],
-  "defenseEval": [
-    {"student": "${defensePayload.def1}", "rating": "CORRECTA", "comment": "Motivo breve de la valoración."},
-    {"student": "${defensePayload.def2}", "rating": "INCORRECTA", "comment": "Motivo breve de la valoración."}
-  ],
+  "score": 8.0,
   "criterionScores": [
-    ${rubric.map(r => `{"name": "${r.name}", "weight": ${r.weight}, "score": 8.0}`).join(',\n    ')}
-  ]
+    {"name": "${rubric[0]?.name || 'Criterio 1'}", "weight": ${rubric[0]?.weight || 30}, "score": 8.2}
+  ],
+  "defenseDetails": [
+    {"student": "${defensePayload.def1}", "question": "${defensePayload.q1.replace(/"/g, "'")}", "answer": "${(defensePayload.ans1 || '').replace(/"/g, "'")}", "rating": "CORRECTA", "pctChange": 5, "comment": "Justificación breve"},
+    {"student": "${defensePayload.def2}", "question": "${defensePayload.q2.replace(/"/g, "'")}", "answer": "${(defensePayload.ans2 || '').replace(/"/g, "'")}", "rating": "NORMAL", "pctChange": 0, "comment": "Justificación breve"}
+  ],
+  "strengths": ["Acierto concreto 1", "Acierto concreto 2"],
+  "weaknesses": ["Error o aspecto a mejorar 1"],
+  "visualFeedback": "Valoración breve del diseño visual de las diapositivas de Canva",
+  "feedback": "Resumen global de 2 frases"
 }`;
 
-      const parts = [{ text: prompt }];
-      (pdfState.slideImages || []).forEach(b64 => {
-        parts.push({ inlineData: { mimeType: 'image/jpeg', data: b64 } });
-      });
-
-      const isNoAnswerDefense = (ans) => {
-        const clean = (ans || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        if (clean.length < 12) return true;
-        if (/^(no se|no lo se|ni idea|paso|nada|sin respuesta|no contesta|ns\/nc|n\/a|-|\.+)$/.test(clean)) return true;
-        return false;
-      };
-
-      const normalizeDefenseEval = (rawList) => {
-        const defaults = [
-          { student: defensePayload.def1, question: defensePayload.q1, answer: defensePayload.ans1 },
-          { student: defensePayload.def2, question: defensePayload.q2, answer: defensePayload.ans2 }
-        ];
-        return defaults.map((def, i) => {
-          const item = Array.isArray(rawList) ? rawList[i] : null;
-          const unanswered = isNoAnswerDefense(def.answer);
-          let rating = unanswered ? 'INCORRECTA' : (item?.rating || '').toUpperCase().trim();
-          if (!['CORRECTA', 'NORMAL', 'INCORRECTA'].includes(rating)) {
-            rating = unanswered ? 'INCORRECTA' : 'NORMAL';
-          }
-          const pctChange = rating === 'CORRECTA' ? 5 : rating === 'INCORRECTA' ? -5 : 0;
-          const comment = unanswered
-            ? 'No se respondió a la pregunta en el tiempo asignado (-5%).'
-            : (item?.comment || (rating === 'CORRECTA'
-              ? 'Respuesta sólida y coherente con la presentación (+5%).'
-              : rating === 'INCORRECTA'
-                ? 'Respuesta errónea o imprecisa (-5%).'
-                : 'Respuesta aceptable acorde al contenido (0%).'));
-          return {
-            student: def.student,
-            question: def.question,
-            answer: def.answer,
-            rating,
-            pctChange,
-            comment
-          };
+      const messageParts = [{ text: prompt }];
+      if (pdfState.slideImages && pdfState.slideImages.length > 0) {
+        pdfState.slideImages.forEach(imgB64 => {
+          messageParts.push({ inlineData: { mimeType: 'image/jpeg', data: imgB64 } });
         });
-      };
-
-      // Heurística local complementaria de detección de texto generado íntegramente por IA
-      const detectFullAiPattern = (text) => {
-        const clean = (text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        const aiMarkers = [
-          'en conclusion,', 'cabe destacar que', 'es fundamental senalar', 'desempena un papel crucial',
-          'impacto multifacetico', 'abordar este desafio', 'en resumen,', 'a continuacion, se presentan',
-          'es importante tener en cuenta', 'de vital importancia', 'mitigar los efectos', 'fomentar la adopcion',
-          'paradigma energetico', 'transicion hacia un futuro mas sostenible', 'en ultima instancia,'
-        ];
-        const hits = aiMarkers.filter(m => clean.includes(m)).length;
-        const bulletColonCount = (text.match(/(?:^|\n|\s)[•\-*]\s*[A-ZÁÉÍÓÚÑ][^:\n]{3,40}:/g) || []).length;
-        return hits >= 3 || (hits >= 2 && bulletColonCount >= 4);
-      };
+      }
 
       try {
+        if (!(window.appState.geminiApiKey || '').trim()) throw new Error('Sin clave API');
         const data = await fetchGeminiWithModelFallback({
-          contents: [{ role: 'user', parts }],
-          generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+          contents: [{ role: 'user', parts: messageParts }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0.3 }
         });
         const parsed = JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
-        const isAnnulled = Boolean(parsed.annulledByAuthorship);
-        const annulReason = (parsed.annulmentReason || '').trim() || 'Falta la diapositiva final obligatoria de "Anexo de Autoría y Uso de IA" (Diario de Prompts) o se ha detectado uso de IA sin declarar.';
-        const heuristicAi = detectFullAiPattern(pdfState.extractedText || '');
-        const isAiGenerated = !isAnnulled && (Boolean(parsed.aiGeneratedPenalty) || heuristicAi);
-        const isOffTopic = !isAnnulled && Boolean(parsed.offTopic);
 
-        let finalScore = isAnnulled ? 0.0 : (typeof parsed.score === 'number' ? parsed.score : 6.0);
-        if (isAiGenerated && finalScore >= 2.5) {
-          finalScore = Math.min(2.2, Math.max(0.8, Math.round((finalScore * 0.25) * 10) / 10));
+        const normalizeText = (s) => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const fullNorm = normalizeText(pdfState.extractedText);
+        const slideBlocks = pdfState.extractedText.split(/\[Diapositiva\s+\d+\]/i).filter(b => b.trim());
+        const lastSlideNorm = normalizeText(slideBlocks[slideBlocks.length - 1] || '');
+        const hasAuthorshipSlide =
+          (lastSlideNorm.includes('autoria') || lastSlideNorm.includes('uso de ia') || lastSlideNorm.includes('anexo') || lastSlideNorm.includes('prompt')) &&
+          (lastSlideNorm.includes('ia') || lastSlideNorm.includes('inteligencia artificial') || lastSlideNorm.includes('autoria'));
+
+        let annulledByAuthorship = Boolean(parsed.annulledByAuthorship);
+        let annulmentReason = parsed.annulmentReason || '';
+        if (!hasAuthorshipSlide) {
+          annulledByAuthorship = true;
+          annulmentReason = `Falta la última diapositiva obligatoria titulada "Anexo de Autoría y Uso de IA" (diapositiva ${pdfState.numPages}) con la declaración de autoría o diario de prompts.`;
         }
-        if (isOffTopic && finalScore >= 2.5) {
+
+        const aiGeneratedPenalty = Boolean(parsed.aiGeneratedPenalty);
+        const offTopic = Boolean(parsed.offTopic);
+        let finalScore = Number(parsed.score) || 7.0;
+        if (annulledByAuthorship) {
+          finalScore = 0;
+        } else if (aiGeneratedPenalty && finalScore >= 2.5) {
+          finalScore = 2.2;
+        } else if (offTopic && finalScore > 2.5) {
           finalScore = 2.0;
         }
-        finalScore = Math.round(finalScore * 10) / 10;
-
-        const critScores = Array.isArray(parsed.criterionScores) && parsed.criterionScores.length
-          ? parsed.criterionScores.map(c => {
-              const cVal = (c.score !== undefined && c.score !== null && !Number.isNaN(Number(c.score))) ? Number(c.score) : finalScore;
-              return {
-                ...c,
-                score: isAnnulled ? 0.0 : ((isAiGenerated || isOffTopic) ? Math.min(2.4, cVal) : cVal)
-              };
-            })
-          : rubric.map(r => ({ name: r.name, weight: r.weight, score: isAnnulled ? 0.0 : finalScore }));
-
-        const aiPenaltyNotice = '⚠️ Detección de Generación Íntegra con IA (Tope < 2,5 pts): El texto presenta patrones propios de redacción automática por IA sin reelaboración real del equipo.';
 
         return {
-          annulledByAuthorship: isAnnulled,
-          annulmentReason: isAnnulled ? annulReason : '',
-          aiGeneratedPenalty: isAiGenerated,
-          offTopic: isOffTopic,
-          score: finalScore,
-          feedback: isAnnulled
-            ? `TRABAJO ANULADO (0,0): ${annulReason}`
-            : isAiGenerated
-              ? `${aiPenaltyNotice} ${parsed.feedback || ''}`.trim()
-              : (parsed.feedback || (isOffTopic
-                ? `El PDF entregado no trata sobre el encargo ${task.id} (${task.title}).`
-                : 'Presentación evaluada conforme a los criterios de 4º ESO.')),
-          visualFeedback: parsed.visualFeedback || 'Buena organización visual por diapositivas.',
-          strengths: isAnnulled
-            ? ['Entrega recibida en formato PDF, pendiente de incluir el Anexo de Autoría obligatorio.']
-            : (Array.isArray(parsed.strengths) && parsed.strengths.length
-              ? parsed.strengths
-              : [isOffTopic ? 'Presentación visual ordenada, pero temática incorrecta.' : 'Estructura adecuada al estándar curricular.']),
-          weaknesses: isAnnulled
-            ? [annulReason, 'Añade la última diapositiva titulada "Anexo de Autoría y Uso de IA" con vuestros prompts o declaración de autoría y vuelve a presentar.']
-            : [
-                ...(isAiGenerated ? [aiPenaltyNotice] : []),
-                ...(Array.isArray(parsed.weaknesses) && parsed.weaknesses.length
-                  ? parsed.weaknesses
-                  : [isOffTopic ? `No desarrolla los contenidos propios de "${task.title}".` : 'Conviene reforzar con algún dato numérico adicional.'])
-              ],
-          defenseDetails: normalizeDefenseEval(parsed.defenseEval),
-          criterionScores: critScores
+          ...parsed,
+          annulledByAuthorship,
+          annulmentReason,
+          aiGeneratedPenalty,
+          offTopic,
+          score: finalScore
         };
       } catch (err) {
-        if (!hasLastSlideTitle || !hasLastSlideContent) {
-          const reason = 'No se ha encontrado la última diapositiva obligatoria titulada "Anexo de Autoría y Uso de IA" con la declaración de autoría o el diario de prompts.';
-          return {
-            annulledByAuthorship: true,
-            annulmentReason: reason,
-            aiGeneratedPenalty: false,
-            offTopic: false,
-            score: 0.0,
-            feedback: `TRABAJO ANULADO (0,0): ${reason}`,
-            visualFeedback: `Se han procesado ${pdfState.numPages} diapositivas, pero falta el anexo final de transparencia digital.`,
-            strengths: ['Archivo PDF cargado correctamente.'],
-            weaknesses: [reason, 'Incluye la diapositiva final de Anexo de Autoría / Diario de Prompts para que el trabajo pueda ser calificado.'],
-            defenseDetails: normalizeDefenseEval(null),
-            criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: 0.0 }))
-          };
-        }
+        const normalize = (s) => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const normText = normalize(pdfState.extractedText);
+        const slideBlocks = pdfState.extractedText.split(/\[Diapositiva\s+\d+\]/i).filter(b => b.trim());
+        const lastSlideNorm = normalize(slideBlocks[slideBlocks.length - 1] || '');
+        const hasAuthorshipSlide =
+          (lastSlideNorm.includes('autoria') || lastSlideNorm.includes('uso de ia') || lastSlideNorm.includes('anexo') || lastSlideNorm.includes('prompt')) &&
+          (lastSlideNorm.includes('ia') || lastSlideNorm.includes('inteligencia artificial') || lastSlideNorm.includes('autoria'));
 
-        const isAiGenerated = detectFullAiPattern(pdfState.extractedText || '');
-        if (isAiGenerated) {
-          const aiScore = 1.8;
-          const aiMsg = '⚠️ Detección de Generación Íntegra con IA (Nota < 2,5 pts): Se detectan múltiples fórmulas genéricas de redacción automática sin elaboración personal.';
-          return {
-            annulledByAuthorship: false,
-            annulmentReason: '',
-            aiGeneratedPenalty: true,
-            offTopic: false,
-            score: aiScore,
-            feedback: aiMsg,
-            visualFeedback: `Presentación de ${pdfState.numPages} diapositivas penalizada por redacción automática con IA.`,
-            strengths: ['Incluye el Anexo de Autoría en la última diapositiva.'],
-            weaknesses: [aiMsg, 'Reelabora los contenidos con tus propias palabras, esquemas y datos concretos de 4º ESO.'],
-            defenseDetails: normalizeDefenseEval(null),
-            criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: aiScore }))
-          };
-        }
+        const reqKeys = TASK_REQUIRED_KEYWORDS[task.id] || [];
+        const matchedKeys = reqKeys.filter(kw => normText.includes(normalize(kw)));
+        const isOffTopic = reqKeys.length > 0 && matchedKeys.length === 0;
 
-        const wordCount = normFullText.split(/\s+/).filter(Boolean).length;
-        const keywords = TASK_REQUIRED_KEYWORDS[task.id] || [];
-        const matchedKeywords = keywords.filter(kw => normFullText.includes(kw));
-        const matchRatio = keywords.length > 0 ? matchedKeywords.length / keywords.length : 0.5;
-        const isOffTopic = keywords.length > 0 && (matchedKeywords.length < 2 || matchRatio < 0.22);
+        const words = pdfState.extractedText.trim().split(/\s+/).length;
+        const baseScore = !hasAuthorshipSlide
+          ? 0
+          : isOffTopic
+            ? 1.5
+            : Math.min(9.0, Math.max(4.5, 4.5 + (words / 180) + (matchedKeys.length * 0.4)));
 
-        if (isOffTopic) {
-          const lowScore = matchedKeywords.length === 1 ? 2.0 : 1.2;
-          return {
-            annulledByAuthorship: false,
-            annulmentReason: '',
-            aiGeneratedPenalty: false,
-            offTopic: true,
-            score: lowScore,
-            feedback: `Trabajo fuera de tema: el PDF apenas contiene conceptos clave del encargo ${task.id} (${task.title}).`,
-            visualFeedback: `Se han procesado ${pdfState.numPages} diapositivas, pero el contenido no corresponde al encargo solicitado.`,
-            strengths: ['Formato PDF entregado correctamente.'],
-            weaknesses: [
-              `El documento no aborda los contenidos específicos requeridos para "${task.title}".`,
-              'Revisa el enunciado y la rúbrica del encargo antes de volver a licitar.'
-            ],
-            defenseDetails: normalizeDefenseEval(null),
-            criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: lowScore }))
-          };
-        }
+        const evalSingleDef = (student, q, ans) => {
+          const clean = (ans || '').trim();
+          if (clean.length < 8) return { student, question: q, answer: clean, rating: 'INCORRECTA', pctChange: -5, comment: 'Respuesta vacía o insuficiente.' };
+          if (clean.length >= 45) return { student, question: q, answer: clean, rating: 'CORRECTA', pctChange: 5, comment: 'Explicación detallada acorde al trabajo.' };
+          return { student, question: q, answer: clean, rating: 'NORMAL', pctChange: 0, comment: 'Respuesta breve aceptable.' };
+        };
 
-        const baseScore = Math.min(8.5, Math.max(5.0, Math.round((4.5 + matchRatio * 3.5 + (wordCount > 150 ? 0.6 : 0)) * 10) / 10));
         return {
-          annulledByAuthorship: false,
-          annulmentReason: '',
+          annulledByAuthorship: !hasAuthorshipSlide,
+          annulmentReason: !hasAuthorshipSlide
+            ? `Falta la última diapositiva obligatoria "Anexo de Autoría y Uso de IA" en la diapositiva ${pdfState.numPages}.`
+            : '',
           aiGeneratedPenalty: false,
-          offTopic: false,
-          score: baseScore,
-          feedback: `Auditoría temática completada (${matchedKeywords.length}/${keywords.length} conceptos clave detectados para ${task.id}).`,
-          visualFeedback: `Presentación de ${pdfState.numPages} diapositivas procesada correctamente.`,
-          strengths: [`Incluye conceptos clave del encargo: ${matchedKeywords.slice(0, 4).join(', ')}.`],
-          weaknesses: ['Conecta la clave API de Gemini en el panel docente para activar la revisión semántica completa con visión.'],
-          defenseDetails: normalizeDefenseEval(null),
-          criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: baseScore }))
+          offTopic: isOffTopic,
+          score: Math.round(baseScore * 10) / 10,
+          criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: Math.round(baseScore * 10) / 10 })),
+          defenseDetails: [
+            evalSingleDef(defensePayload.def1, defensePayload.q1, defensePayload.ans1),
+            evalSingleDef(defensePayload.def2, defensePayload.q2, defensePayload.ans2)
+          ],
+          strengths: !hasAuthorshipSlide
+            ? ['Entrega anulada por ausencia del Anexo obligatorio de Autoría y Uso de IA.']
+            : isOffTopic
+              ? ['Formato PDF correctamente recibido.']
+              : [`Presentación estructurada en ${pdfState.numPages} diapositivas con términos clave del encargo.`],
+          weaknesses: !hasAuthorshipSlide
+            ? ['Añade una última diapositiva titulada "Anexo de Autoría y Uso de IA" con vuestro diario de prompts o declaración de autoría propia.']
+            : isOffTopic
+              ? [`El texto del PDF no aborda los conceptos clave del encargo ${task.id} (${task.title}).`]
+              : ['Para una evaluación multimodal completa con visión artificial, verifica la clave API en el panel docente.'],
+          visualFeedback: `${pdfState.numPages} diapositivas procesadas.`,
+          feedback: !hasAuthorshipSlide
+            ? '⛔ Trabajo anulado (0,0) por faltar la diapositiva final obligatoria "Anexo de Autoría y Uso de IA".'
+            : isOffTopic
+              ? `Trabajo fuera de tema respecto al encargo ${task.id} (${task.title}). Calificación limitada a ${baseScore.toFixed(1)}/10.`
+              : `Entrega auditada (${words} palabras en ${pdfState.numPages} diapositivas).`
         };
       }
     }
