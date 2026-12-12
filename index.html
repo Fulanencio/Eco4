@@ -169,7 +169,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot, collection, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot, collection, deleteDoc, arrayUnion } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     if (window.pdfjsLib) {
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -303,6 +303,7 @@
       isSubmittingAudit: false,
       isStartingDefense: false,
       marketSessionNumber: 1,
+      dividendDayNumber: 1,
       marketSessions: [],
       auditLogs: [],
       auditFilterSession: 'ALL',
@@ -764,6 +765,7 @@
         window.appState.bulletinBannerVisible = d.bulletinBannerVisible !== undefined ? Boolean(d.bulletinBannerVisible) : true;
         window.appState.flashTaskId = d.flashTaskId || null;
         window.appState.marketSessionNumber = Number(d.marketSessionNumber) >= 1 ? Number(d.marketSessionNumber) : 1;
+        window.appState.dividendDayNumber = Number(d.dividendDayNumber) >= 1 ? Number(d.dividendDayNumber) : 1;
       }
     }
 
@@ -804,7 +806,7 @@
         const evalMap = {};
         snap.forEach(d => { evalMap[d.id] = d.data() || {}; });
         window.appState.peerEvaluations = evalMap;
-        if (window.appState.currentRole && (window.appState.activeTab === 'dividends' || window.appState.activeTab === 'teams')) renderApp();
+        if (window.appState.currentRole && (window.appState.activeTab === 'dividends' || window.appState.activeTab === 'teams' || (window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'auditlog'))) renderApp();
       }, (err) => console.error(err));
 
       onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'protocol_events'), (snap) => {
@@ -843,6 +845,7 @@
           window.appState.bulletinBannerVisible = d.bulletinBannerVisible !== undefined ? Boolean(d.bulletinBannerVisible) : true;
           window.appState.flashTaskId = d.flashTaskId || null;
           window.appState.marketSessionNumber = Number(d.marketSessionNumber) >= 1 ? Number(d.marketSessionNumber) : (window.appState.marketSessionNumber || 1);
+          window.appState.dividendDayNumber = Number(d.dividendDayNumber) >= 1 ? Number(d.dividendDayNumber) : (window.appState.dividendDayNumber || 1);
           updateMarketClosedBanner();
           updateFlashTaskBanner();
           updateEventBanner();
@@ -2487,7 +2490,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
 
       const prevHistory = Array.isArray(existingTeamEvals._history) ? existingTeamEvals._history : [];
       const dateStr = new Date().toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
-      const newEntry = { date: dateStr, evaluator, shares, createdAt: Date.now() };
+      const dayNumber = Number(window.appState.dividendDayNumber) >= 1 ? Number(window.appState.dividendDayNumber) : 1;
+      const newEntry = { date: dateStr, dayNumber, evaluator, shares, createdAt: Date.now() };
 
       const currentTeamEvals = {
         ...existingTeamEvals,
@@ -2497,7 +2501,11 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       window.appState.peerEvaluations[team.code] = currentTeamEvals;
 
       if (!useLocalFallback && currentUser) {
-        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', team.code), currentTeamEvals);
+        // arrayUnion + merge: si dos alumnos votan a la vez, no se pisan los votos del otro
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', team.code), {
+          [evaluator]: shares,
+          _history: arrayUnion(newEntry)
+        }, { merge: true });
       }
       const shareSummary = Object.entries(shares).map(([k, v]) => `${k}: ${v}p`).join(', ');
       await logAuditAction({
@@ -4922,6 +4930,29 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
       }
     };
 
+    // Agrupa los votos de un equipo por jornada. Las entradas nuevas llevan dayNumber;
+    // las antiguas (sin dayNumber) se reconstruyen: un alumno solo puede votar una vez por jornada,
+    // así que cuando un evaluador se repite empieza una jornada nueva.
+    function getTeamDividendEntriesWithDay(teamEvals) {
+      let entries = Array.isArray(teamEvals._history) ? teamEvals._history : [];
+      if (entries.length === 0) {
+        entries = Object.entries(teamEvals)
+          .filter(([k]) => k !== '_history')
+          .map(([evaluator, shares]) => ({ date: 'Actual', evaluator, shares }));
+      }
+      const sorted = [...entries].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      let legacyDay = 0;
+      let legacyVoters = new Set();
+      return sorted.map(e => {
+        if (e.dayNumber !== undefined && e.dayNumber !== null) {
+          return { ...e, dayKey: `N${e.dayNumber}` };
+        }
+        if (legacyVoters.has(e.evaluator)) { legacyDay += 1; legacyVoters = new Set(); }
+        legacyVoters.add(e.evaluator);
+        return { ...e, dayKey: `L${legacyDay}` };
+      });
+    }
+
     function computeAccumulatedDividendsSummary() {
       const teams = Object.values(window.appState.teams || {}).sort((a, b) => a.name.localeCompare(b.name, 'es'));
       const rows = [];
@@ -4929,14 +4960,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
       teams.forEach(team => {
         const students = getTeamStudentList(team);
         const teamEvals = window.appState.peerEvaluations[team.code] || {};
-        let entries = Array.isArray(teamEvals._history) ? teamEvals._history : [];
-        if (entries.length === 0) {
-          entries = Object.entries(teamEvals)
-            .filter(([k]) => k !== '_history')
-            .map(([evaluator, shares]) => ({ date: 'Actual', evaluator, shares }));
-        }
-
-        const uniqueDays = new Set(entries.map(e => e.date)).size;
+        const entries = getTeamDividendEntriesWithDay(teamEvals);
+        const uniqueDays = new Set(entries.map(e => e.dayKey)).size;
 
         students.forEach(student => {
           const receivedVotes = entries
@@ -4966,14 +4991,16 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
     }
 
     window.startNewDividendDayAllTeams = async function() {
-      if (!confirm('¿Abrir una NUEVA JORNADA de votación de dividendos para todos los equipos?\n\nLos votos anteriores quedan acumulados en el historial para calcular la media final, y los alumnos podrán volver a votar hoy.')) return;
+      const curDay = Number(window.appState.dividendDayNumber) >= 1 ? Number(window.appState.dividendDayNumber) : 1;
+      const nextDay = curDay + 1;
+      if (!confirm(`¿Abrir una NUEVA JORNADA de votación de dividendos (J-${String(nextDay).padStart(2, '0')}) para todos los equipos?\n\nLos votos anteriores quedan acumulados en el historial para calcular la media final, y los alumnos podrán volver a votar.`)) return;
 
       for (const [teamCode, evalObj] of Object.entries(window.appState.peerEvaluations || {})) {
         const prevHistory = Array.isArray(evalObj._history) ? evalObj._history : [];
         const legacyEntries = prevHistory.length === 0
           ? Object.entries(evalObj)
               .filter(([k]) => k !== '_history')
-              .map(([evaluator, shares]) => ({ date: 'Jornada previa', evaluator, shares, createdAt: Date.now() }))
+              .map(([evaluator, shares]) => ({ date: 'Jornada previa', dayNumber: curDay, evaluator, shares, createdAt: Date.now() }))
           : [];
 
         const updated = { _history: [...prevHistory, ...legacyEntries] };
@@ -4983,7 +5010,14 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
           await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', teamCode), updated);
         }
       }
-      showToast('📅 Nueva jornada de reparto de dividendos habilitada. El historial anterior sigue acumulado.', 'success');
+
+      window.appState.dividendDayNumber = nextDay;
+      if (!useLocalFallback && currentUser) {
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), {
+          dividendDayNumber: nextDay
+        }, { merge: true });
+      }
+      showToast(`📅 Jornada J-${String(nextDay).padStart(2, '0')} de dividendos abierta. El historial anterior sigue acumulado.`, 'success');
       renderApp();
     };
 
@@ -5125,44 +5159,51 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
 
       return `
         <div class="space-y-6">
-          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-            <div>
-              <div class="flex flex-wrap items-center gap-2 mb-1">
-                <h1 class="text-xl font-bold text-slate-900">📜 Historial Global de Operaciones y Cierres de Mercado</h1>
-                <span class="font-mono-num text-xs font-extrabold px-2.5 py-0.5 rounded-lg bg-slate-900 text-emerald-400">Sesión activa: ${curSessCode}</span>
-                <span class="font-mono-num text-xs font-bold px-2.5 py-0.5 rounded-lg ${window.appState.marketClosed ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}">
-                  ${window.appState.marketClosed ? '🔔 Mercado Cerrado' : '🟢 Mercado Abierto'}
-                </span>
+          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2 mb-1">
+                  <h1 class="text-xl font-bold text-slate-900">📜 Historial Global de Operaciones y Cierres de Mercado</h1>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 mb-2">
+                  <span class="font-mono-num text-xs font-extrabold px-2.5 py-0.5 rounded-lg bg-slate-900 text-emerald-400">Sesión activa: ${curSessCode}</span>
+                  <span class="font-mono-num text-xs font-bold px-2.5 py-0.5 rounded-lg ${window.appState.marketClosed ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}">
+                    ${window.appState.marketClosed ? '🔔 Mercado Cerrado' : '🟢 Mercado Abierto'}
+                  </span>
+                </div>
+                <p class="text-xs sm:text-sm text-slate-500">Registro automático de entregas, cambios de logotipo, consultas IA, dividendos y cada vez que tocas la <strong>Campana de Cierre</strong>.</p>
               </div>
-              <p class="text-xs sm:text-sm text-slate-500">Registro automático de entregas, cambios de logotipo, consultas IA, dividendos y cada vez que tocas la <strong>Campana de Cierre</strong>.</p>
+              <button type="button" onclick="manualRecordSessionSnapshot()" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition w-full lg:w-auto lg:shrink-0 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold">📸 Contabilizar Corte (${curSessCode})</button>
             </div>
-            <div class="flex flex-wrap items-center gap-2 text-xs shrink-0">
-              <button type="button" onclick="manualRecordSessionSnapshot()" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold shadow-sm">📸 Contabilizar Corte (${curSessCode})</button>
-              <button type="button" onclick="exportAuditHistoryExcel('FILTERED')" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm">📊 Excel (.xlsx) Vista Actual</button>
-              <button type="button" onclick="exportAuditHistoryExcel('GLOBAL')" class="px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold shadow-sm">📚 Excel (.xlsx) Completo (Sesiones y Equipos)</button>
-              <button type="button" onclick="exportAuditHistoryPdf('FILTERED')" class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold shadow-sm">📄 PDF Vista Actual</button>
-              <button type="button" onclick="exportAuditHistoryPdf('GLOBAL')" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">🖨️ PDF Informe Global</button>
-              <button type="button" onclick="clearAllAuditHistoryAndClosures()" class="px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-extrabold shadow-sm">🗑️ Vaciar Registros y Cierres</button>
+
+            <div class="border-t border-slate-100 pt-4 flex flex-col xl:flex-row xl:items-end justify-between gap-3">
+              <div class="flex-1">
+                <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Exportar</p>
+                <div class="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                  <button type="button" onclick="exportAuditHistoryExcel('FILTERED')" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-emerald-600 hover:bg-emerald-700 text-white">📊 Excel · Vista actual</button>
+                  <button type="button" onclick="exportAuditHistoryExcel('GLOBAL')" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-teal-700 hover:bg-teal-800 text-white">📚 Excel · Completo</button>
+                  <button type="button" onclick="exportAuditHistoryPdf('FILTERED')" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-rose-600 hover:bg-rose-700 text-white">📄 PDF · Vista actual</button>
+                  <button type="button" onclick="exportAuditHistoryPdf('GLOBAL')" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-slate-900 hover:bg-slate-800 text-white">🖨️ PDF · Informe global</button>
+                </div>
+              </div>
+              <button type="button" onclick="clearAllAuditHistoryAndClosures()" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition w-full xl:w-auto xl:shrink-0 bg-white border border-rose-300 text-rose-700 hover:bg-rose-50">🗑️ Vaciar Registros y Cierres</button>
             </div>
           </div>
 
           <!-- MEDIA ACUMULADA DE DIVIDENDOS POR ALUMNO -->
           <div class="bg-white rounded-2xl p-5 border border-indigo-200 shadow-sm space-y-4">
-            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div>
-                <h2 class="text-base font-extrabold text-slate-900">🤝 Media Acumulada de Dividendos por Alumno (Para Notas Finales)</h2>
-                <p class="text-xs text-slate-500">Cada día que los alumnos reparten dividendos se acumula aquí y se recalcula su media automática (sobre 100 pts) y su factor de equidad.</p>
+            <div class="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="text-base font-extrabold text-slate-900">🤝 Media Acumulada de Dividendos por Alumno (Para Notas Finales)</h2>
+                  <span class="font-mono-num text-[11px] font-extrabold px-2.5 py-0.5 rounded-lg bg-indigo-100 text-indigo-800">Jornada activa: J-${String(Number(window.appState.dividendDayNumber) >= 1 ? Number(window.appState.dividendDayNumber) : 1).padStart(2, '0')}</span>
+                </div>
+                <p class="text-xs text-slate-500 mt-1">Cada jornada en que los alumnos reparten dividendos se acumula aquí y se recalcula su media automática (sobre 100 pts) y su factor de equidad.</p>
               </div>
-              <div class="flex flex-wrap items-center gap-2 text-xs shrink-0">
-                <button type="button" onclick="startNewDividendDayAllTeams()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold shadow-sm">
-                  📅 Abrir Nueva Jornada de Dividendos
-                </button>
-                <button type="button" onclick="exportDividendsSummaryExcel()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm">
-                  📥 Excel Dividendos (.xlsx)
-                </button>
-                <button type="button" onclick="exportDividendsSummaryPdf()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold shadow-sm">
-                  📄 PDF Dividendos
-                </button>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 xl:shrink-0">
+                <button type="button" onclick="startNewDividendDayAllTeams()" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-indigo-600 hover:bg-indigo-700 text-white">📅 Abrir Nueva Jornada</button>
+                <button type="button" onclick="exportDividendsSummaryExcel()" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-emerald-600 hover:bg-emerald-700 text-white">📥 Excel Dividendos</button>
+                <button type="button" onclick="exportDividendsSummaryPdf()" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-slate-800 hover:bg-slate-900 text-white">📄 PDF Dividendos</button>
               </div>
             </div>
 
