@@ -6,6 +6,9 @@
   <title>EcoConsultora 4º ESO - San Jerónimo (Unidad 3)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
   <style>
     body { font-family: 'Plus Jakarta Sans', sans-serif; }
@@ -298,7 +301,14 @@
       uploadedPdfState: {},
       pendingDefenseSession: null,
       isSubmittingAudit: false,
-      isStartingDefense: false
+      isStartingDefense: false,
+      marketSessionNumber: 1,
+      marketSessions: [],
+      auditLogs: [],
+      auditFilterSession: 'ALL',
+      auditFilterTeam: 'ALL',
+      auditFilterCategory: 'ALL',
+      auditSearchText: ''
     };
 
     function createDefaultLogoSvg(bg, accent, text) {
@@ -753,6 +763,7 @@
         window.appState.marketClosed = Boolean(d.marketClosed);
         window.appState.bulletinBannerVisible = d.bulletinBannerVisible !== undefined ? Boolean(d.bulletinBannerVisible) : true;
         window.appState.flashTaskId = d.flashTaskId || null;
+        window.appState.marketSessionNumber = Number(d.marketSessionNumber) >= 1 ? Number(d.marketSessionNumber) : 1;
       }
     }
 
@@ -804,6 +815,22 @@
         updateEventBanner();
       }, (err) => console.error(err));
 
+      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'market_sessions'), (snap) => {
+        const list = [];
+        snap.forEach(d => list.push(d.data()));
+        list.sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
+        window.appState.marketSessions = list;
+        if (window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'auditlog') renderApp();
+      }, (err) => console.error(err));
+
+      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'audit_logs'), (snap) => {
+        const list = [];
+        snap.forEach(d => list.push(d.data()));
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        window.appState.auditLogs = list;
+        if (window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'auditlog') renderApp();
+      }, (err) => console.error(err));
+
       onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), (snap) => {
         if (snap.exists()) {
           const d = snap.data() || {};
@@ -815,6 +842,7 @@
           window.appState.marketClosed = Boolean(d.marketClosed);
           window.appState.bulletinBannerVisible = d.bulletinBannerVisible !== undefined ? Boolean(d.bulletinBannerVisible) : true;
           window.appState.flashTaskId = d.flashTaskId || null;
+          window.appState.marketSessionNumber = Number(d.marketSessionNumber) >= 1 ? Number(d.marketSessionNumber) : (window.appState.marketSessionNumber || 1);
           updateMarketClosedBanner();
           updateFlashTaskBanner();
           updateEventBanner();
@@ -852,12 +880,45 @@
 
     window.toggleMarketClosed = async function() {
       const nextState = !window.appState.marketClosed;
+      const currentSessNum = Number(window.appState.marketSessionNumber) >= 1 ? Number(window.appState.marketSessionNumber) : 1;
+      const sessionCode = `SES-${String(currentSessNum).padStart(2, '0')}`;
       window.appState.marketClosed = nextState;
       updateMarketClosedBanner();
-      if (!useLocalFallback && currentUser) {
-        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { marketClosed: nextState }, { merge: true });
+
+      if (nextState) {
+        // Al cerrar el mercado: registrar cierre oficial con código de sesión y foto instantánea del estado de todos los equipos
+        await recordMarketClosureSnapshot(currentSessNum, sessionCode);
+        if (!useLocalFallback && currentUser) {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), {
+            marketClosed: true,
+            marketSessionNumber: currentSessNum
+          }, { merge: true });
+        }
+        showToast(`🔔 Campana de cierre (${sessionCode}) registrada: operaciones congeladas y foto de sesión guardada.`, 'warning');
+      } else {
+        // Al reabrir el mercado: avanzar al siguiente código de sesión
+        const nextSessNum = currentSessNum + 1;
+        const nextSessionCode = `SES-${String(nextSessNum).padStart(2, '0')}`;
+        window.appState.marketSessionNumber = nextSessNum;
+        await logAuditAction({
+          category: 'MERCADO',
+          actionType: 'REAPERTURA_MERCADO',
+          teamCode: 'MINISTERIO',
+          teamName: 'Ministerio (Profesor)',
+          sessionNum: nextSessNum,
+          sessionCode: nextSessionCode,
+          summary: `Reapertura de mercado · Inicio de ${nextSessionCode}`,
+          details: `El profesor reabrió la bolsa ambiental inaugurando la sesión ${nextSessionCode}.`,
+          amountDelta: 0
+        });
+        if (!useLocalFallback && currentUser) {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), {
+            marketClosed: false,
+            marketSessionNumber: nextSessNum
+          }, { merge: true });
+        }
+        showToast(`🟢 Mercado reabierto (${nextSessionCode}): los equipos pueden volver a operar.`, 'success');
       }
-      showToast(nextState ? '🔔 Campana de cierre tocada: nuevas entregas bloqueadas.' : '🟢 Mercado reabierto: los equipos pueden volver a entregar.', nextState ? 'warning' : 'success');
       renderApp();
     };
 
@@ -1180,7 +1241,8 @@
           { id: 'rubrics', label: '📐 Rúbricas (Privado)' },
           { id: 'audits', label: '📑 PDFs Entregados' },
           { id: 'logos', label: '🎨 Concurso Logotipos' },
-          { id: 'teams', label: '👥 Equipos, IA y Boletín' }
+          { id: 'teams', label: '👥 Equipos, IA y Boletín' },
+          { id: 'auditlog', label: '📜 Historial y Cierres' }
         ];
         navEl.innerHTML = teacherTabs.map(t => `
           <button onclick="switchTab('${t.id}')"
@@ -1196,6 +1258,7 @@
         else if (window.appState.activeTab === 'audits') mainEl.innerHTML = renderTeacherAuditsView();
         else if (window.appState.activeTab === 'logos') mainEl.innerHTML = renderTeacherLogosView();
         else if (window.appState.activeTab === 'teams') mainEl.innerHTML = renderTeacherTeamsView();
+        else if (window.appState.activeTab === 'auditlog') mainEl.innerHTML = renderTeacherAuditHistoryView();
 
         attachDynamicForms();
         return;
@@ -2016,6 +2079,18 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       };
 
       await saveNewSubmission(subObj);
+      await logAuditAction({
+        category: 'ENTREGA',
+        actionType: subObj.annulledByAuthorship ? 'ENTREGA_ANULADA' : 'ENTREGA_PDF',
+        teamCode: team.code,
+        teamName: team.name,
+        taskId: task.id,
+        summary: `Entrega ${task.id} (${pdfState.fileName}) · Nota: ${score.toFixed(1)}/10`,
+        details: `Defensores: ${defenderName} (${defenseBonusPct >= 0 ? '+' : ''}${defenseBonusPct}%). Inversión: -${formatCurrency(task.invest)}, Facturado: +${formatCurrency(earned + bonus)}.`,
+        amountDelta: netChange,
+        balanceAfter: newBalance,
+        score: score
+      });
       delete window.appState.uploadedPdfState[wsKey];
       window.appState.pendingDefenseSession = null;
       window.appState.activeTaskWorkspace = null;
@@ -2416,6 +2491,17 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       if (!useLocalFallback && currentUser) {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'peer_evals', team.code), currentTeamEvals);
       }
+      const shareSummary = Object.entries(shares).map(([k, v]) => `${k}: ${v}p`).join(', ');
+      await logAuditAction({
+        category: 'DIVIDENDOS',
+        actionType: 'REPARTO_DIVIDENDOS',
+        teamCode: team.code,
+        teamName: team.name,
+        summary: `Co-evaluación registrada por ${evaluator}`,
+        details: `Reparto de 100 pts: ${shareSummary}.`,
+        amountDelta: 0,
+        balanceAfter: team.balance
+      });
       showToast(`Co-evaluación de ${evaluator} registrada y cerrada correctamente.`, 'success');
       renderApp();
     };
@@ -2918,6 +3004,17 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         logoConfig: { configured: true, imageUrl: targetImage, colors, texts, shapes, cost: newCost, auditNote: analysis.note }
       });
 
+      const isLogoUpdate = Boolean(team.logoConfig?.configured);
+      await logAuditAction({
+        category: 'LOGOTIPO',
+        actionType: isLogoUpdate ? 'CAMBIO_LOGOTIPO' : 'ALTA_LOGOTIPO',
+        teamCode: team.code,
+        teamName: team.name,
+        summary: `${isLogoUpdate ? 'Cambio de logotipo' : 'Registro inicial de logotipo'} (${colors} col, ${texts} txt, ${shapes} form · ${formatCurrency(newCost)})`,
+        details: `Coste anterior: ${formatCurrency(prevCost)} → Nuevo coste: ${formatCurrency(newCost)}. Dictamen IA: ${analysis.note}`,
+        amountDelta: -diff,
+        balanceAfter: newBalance
+      });
       showToast(`Logotipo tasado en ${formatCurrency(newCost)} y registrado.`, 'success');
       renderApp();
     };
@@ -3315,6 +3412,16 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       const newBalance = team.balance + amount;
       const newLedger = [{ date: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), desc: label, amount, type: 'IN' }, ...(team.ledger || [])];
       await saveTeamUpdate(teamCode, { balance: newBalance, ledger: newLedger });
+      await logAuditAction({
+        category: 'LOGOTIPO',
+        actionType: place === 1 ? 'PREMIO_LOGO_1' : 'PREMIO_LOGO_2',
+        teamCode: team.code,
+        teamName: team.name,
+        summary: `Adjudicado ${label} (+${formatCurrency(amount)})`,
+        details: `Premio otorgado por el profesor en el concurso de identidad corporativa.`,
+        amountDelta: amount,
+        balanceAfter: newBalance
+      });
       showToast(`🏆 ${label} (+${formatCurrency(amount)}) transferido a ${team.name}`, 'success');
       renderApp();
     };
@@ -3713,6 +3820,18 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       }
 
       closeModal();
+      await logAuditAction({
+        category: 'DOCENTE',
+        actionType: 'CORRECCION_MANUAL_NOTA',
+        teamCode: sub.teamCode,
+        teamName: sub.teamName,
+        taskId: sub.taskId,
+        summary: `Corrección manual nota ${sub.taskId}: ${Number(sub.score).toFixed(1)} → ${newScore.toFixed(1)}`,
+        details: newFeedback ? `Observación docente: ${newFeedback}` : 'Ajuste manual desde panel del profesor.',
+        amountDelta: diff,
+        balanceAfter: team ? (team.balance + diff) : undefined,
+        score: newScore
+      });
       showToast('Calificación y balance actualizados.', 'success');
       renderApp();
     };
@@ -3738,6 +3857,17 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         await saveTeamUpdate(team.code, { balance: team.balance + revertNet, ledger: newLedger });
       }
 
+      await logAuditAction({
+        category: 'DOCENTE',
+        actionType: 'ANULACION_ENTREGA',
+        teamCode: sub.teamCode,
+        teamName: sub.teamName,
+        taskId: sub.taskId,
+        summary: `Anulación administrativa de entrega ${sub.taskId} (${sub.pdfName || 'PDF'})`,
+        details: `Reversión de saldo aplicada por el profesor.`,
+        amountDelta: team ? ((sub.invest || 0) - (sub.earned || 0) - (sub.bonus || 0)) : 0,
+        balanceAfter: team ? (team.balance + (sub.invest || 0) - (sub.earned || 0) - (sub.bonus || 0)) : undefined
+      });
       showToast('Entrega eliminada y saldo revertido.', 'info');
       renderApp();
     };
@@ -4090,6 +4220,15 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
             await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'protocol_events', evObj.id), evObj);
             await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), { bulletinBannerVisible: true }, { merge: true });
           }
+          await logAuditAction({
+            category: 'BOLETIN',
+            actionType: 'RESOLUCION_BOLETIN',
+            teamCode: target === 'ALL' ? 'ALL' : target,
+            teamName: target === 'ALL' ? 'Todos los equipos' : (window.appState.teams[target]?.name || target),
+            summary: `Boletín Oficial: ${title} (${amount >= 0 ? '+' : ''}${formatCurrency(amount)})`,
+            details: desc,
+            amountDelta: amount
+          });
           showToast('Boletín oficial publicado y saldos actualizados.', 'success');
           renderApp();
         };
@@ -4171,6 +4310,17 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       }
 
       window.appState.aiQueriesUsed[wsKey] = nextUsed;
+      await logAuditAction({
+        category: 'CONSULTA_IA',
+        actionType: used >= 2 ? 'CONSULTA_IA_EXTRA' : 'CONSULTA_IA_GRATIS',
+        teamCode: team.code,
+        teamName: team.name,
+        taskId: task.id,
+        summary: `Consulta #${nextUsed} al Director Técnico IA en encargo ${task.id} (${used >= 2 ? 'Con coste' : 'Gratuita'})`,
+        details: `Pregunta: "${question.slice(0, 140)}${question.length > 140 ? '...' : ''}"`,
+        amountDelta: used >= 2 ? -task.aiExtraCost : 0,
+        balanceAfter: used >= 2 ? (team.balance - task.aiExtraCost) : team.balance
+      });
       const prevHistory = window.appState.chatHistory[wsKey] || [];
       window.appState.chatHistory[wsKey] = [...prevHistory, { role: 'user', text: question }];
       input.value = '';
@@ -4518,6 +4668,618 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
         };
       }
     }
+
+
+    // =========================================================================
+    // MÓDULO DE HISTORIAL GLOBAL DE OPERACIONES Y CIERRES DE MERCADO (PROFESOR)
+    // =========================================================================
+
+    function getCurrentSessionInfo() {
+      const num = Number(window.appState.marketSessionNumber) >= 1 ? Number(window.appState.marketSessionNumber) : 1;
+      const code = `SES-${String(num).padStart(2, '0')}`;
+      return { num, code };
+    }
+
+    async function logAuditAction(entry) {
+      const { num, code } = getCurrentSessionInfo();
+      const now = Date.now();
+      const dateObj = new Date(now);
+      const dateStr = dateObj.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const timeStr = dateObj.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+      const logObj = {
+        id: `log-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: now,
+        dateStr,
+        timeStr,
+        sessionNum: entry.sessionNum || num,
+        sessionCode: entry.sessionCode || code,
+        category: entry.category || 'SISTEMA',
+        actionType: entry.actionType || 'OPERACION',
+        teamCode: entry.teamCode || 'SYSTEM',
+        teamName: entry.teamName || 'Sistema',
+        taskId: entry.taskId || '',
+        summary: entry.summary || '',
+        details: entry.details || '',
+        amountDelta: Number(entry.amountDelta) || 0,
+        balanceAfter: entry.balanceAfter !== undefined && entry.balanceAfter !== null ? Number(entry.balanceAfter) : null,
+        score: entry.score !== undefined && entry.score !== null ? Number(entry.score) : null
+      };
+
+      window.appState.auditLogs = [logObj, ...(window.appState.auditLogs || [])];
+      if (!useLocalFallback && currentUser) {
+        try {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'audit_logs', logObj.id), logObj);
+        } catch (err) {
+          console.warn('No se pudo guardar el registro en audit_logs:', err.message);
+        }
+      }
+      return logObj;
+    }
+
+    async function recordMarketClosureSnapshot(sessionNum, sessionCode) {
+      const now = Date.now();
+      const dateObj = new Date(now);
+      const dateStr = dateObj.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const timeStr = dateObj.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+      const teamsList = Object.values(window.appState.teams || {}).sort((a, b) => b.balance - a.balance);
+      const extraPtsMap = computeProportionalExtraPoints(teamsList);
+      const sessionActionsCount = (window.appState.auditLogs || []).filter(l => l.sessionCode === sessionCode).length;
+
+      const teamSnapshots = teamsList.map((t, idx) => {
+        const bestSubs = Object.values(getTeamBestSubmissions(t.code));
+        const completed = bestSubs.length;
+        const minQuota = Math.ceil((t.members || 4) * 1.5);
+        const avgScore = completed > 0
+          ? bestSubs.reduce((acc, s) => acc + (Number(s.score) || 0), 0) / completed
+          : null;
+        const teamSessionOps = (window.appState.auditLogs || []).filter(l => l.sessionCode === sessionCode && l.teamCode === t.code).length;
+
+        return {
+          rank: idx + 1,
+          teamCode: t.code,
+          teamName: t.name,
+          members: t.members || 4,
+          balance: Math.round(t.balance || 0),
+          completed,
+          minQuota,
+          avgScore: avgScore !== null ? Number(avgScore.toFixed(2)) : null,
+          extraPts: Number((extraPtsMap[t.code] || 0).toFixed(2)),
+          logoConfigured: Boolean(t.logoConfig?.configured),
+          logoCost: Number(t.logoConfig?.cost || 0),
+          logoSpecs: t.logoConfig?.configured
+            ? `${t.logoConfig.colors || 0} col, ${t.logoConfig.texts ?? 0} txt, ${t.logoConfig.shapes || 0} form`
+            : 'Sin configurar',
+          sessionOpsCount: teamSessionOps
+        };
+      });
+
+      const closureDoc = {
+        id: `closure-${sessionCode}-${now}`,
+        sessionNum,
+        sessionCode,
+        closedAt: now,
+        dateStr,
+        timeStr,
+        totalTeams: teamSnapshots.length,
+        totalOperationsInSession: sessionActionsCount + 1,
+        leaderTeamName: teamSnapshots[0]?.teamName || '-',
+        leaderBalance: teamSnapshots[0]?.balance || 0,
+        teamSnapshots
+      };
+
+      window.appState.marketSessions = [closureDoc, ...(window.appState.marketSessions || [])];
+
+      await logAuditAction({
+        category: 'MERCADO',
+        actionType: 'CIERRE_MERCADO',
+        teamCode: 'MINISTERIO',
+        teamName: 'Ministerio (Profesor)',
+        sessionNum,
+        sessionCode,
+        summary: `Cierre de Mercado ${sessionCode} · Líder: ${closureDoc.leaderTeamName} (${formatCurrency(closureDoc.leaderBalance)})`,
+        details: `Instantánea oficial contabilizada con ${teamSnapshots.length} equipos y ${sessionActionsCount} operaciones previas en la sesión.`,
+        amountDelta: 0
+      });
+
+      if (!useLocalFallback && currentUser) {
+        try {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'market_sessions', closureDoc.id), closureDoc);
+        } catch (err) {
+          console.warn('No se pudo guardar market_sessions:', err.message);
+        }
+      }
+    }
+
+    function getUnifiedAuditRecords() {
+      const explicitLogs = window.appState.auditLogs || [];
+      if (explicitLogs.length > 0) return explicitLogs;
+
+      const fallback = [];
+      (window.appState.submissions || []).forEach((s, idx) => {
+        fallback.push({
+          id: `legacy-sub-${s.id || idx}`,
+          createdAt: idx + 1,
+          dateStr: 'Histórico',
+          timeStr: s.timestamp || '--:--',
+          sessionNum: 1,
+          sessionCode: 'SES-01',
+          category: 'ENTREGA',
+          actionType: 'ENTREGA_PDF',
+          teamCode: s.teamCode,
+          teamName: s.teamName,
+          taskId: s.taskId,
+          summary: `Entrega ${s.taskId} (${s.pdfName || 'PDF'}) · Nota: ${Number(s.score || 0).toFixed(1)}/10`,
+          details: `Defensores: ${s.defenderName || 'Equipo'}. Inversión: -${formatCurrency(s.invest || 0)}, Facturado: +${formatCurrency((s.earned || 0) + (s.bonus || 0))}.`,
+          amountDelta: ((s.earned || 0) + (s.bonus || 0)) - (s.invest || 0),
+          balanceAfter: null,
+          score: Number(s.score || 0)
+        });
+      });
+      Object.values(window.appState.teams || {}).forEach(t => {
+        (t.ledger || []).forEach((item, idx) => {
+          if (item.desc === 'Capital social inicial' || !/logo/i.test(item.desc || '')) return;
+          fallback.push({
+            id: `legacy-logo-${t.code}-${idx}`,
+            createdAt: 0,
+            dateStr: 'Histórico',
+            timeStr: item.date || '--:--',
+            sessionNum: 1,
+            sessionCode: 'SES-01',
+            category: 'LOGOTIPO',
+            actionType: 'REGISTRO_LOGOTIPO',
+            teamCode: t.code,
+            teamName: t.name,
+            taskId: '',
+            summary: item.desc,
+            details: 'Movimiento registrado en cuenta corporativa.',
+            amountDelta: Number(item.amount) || 0,
+            balanceAfter: null,
+            score: null
+          });
+        });
+      });
+      return fallback;
+    }
+
+    function getFilteredAuditRecords() {
+      const all = getUnifiedAuditRecords();
+      const fSession = window.appState.auditFilterSession || 'ALL';
+      const fTeam = window.appState.auditFilterTeam || 'ALL';
+      const fCat = window.appState.auditFilterCategory || 'ALL';
+      const q = (window.appState.auditSearchText || '').trim().toLowerCase();
+
+      return all.filter(rec => {
+        if (fSession !== 'ALL' && rec.sessionCode !== fSession) return false;
+        if (fTeam !== 'ALL' && rec.teamCode !== fTeam) return false;
+        if (fCat !== 'ALL' && rec.category !== fCat) return false;
+        if (q) {
+          const hay = `${rec.sessionCode} ${rec.teamName} ${rec.teamCode} ${rec.taskId} ${rec.summary} ${rec.details} ${rec.category}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    window.setAuditFilter = function(key, value) {
+      window.appState[key] = value;
+      renderApp();
+    };
+
+    window.resetAuditFilters = function() {
+      window.appState.auditFilterSession = 'ALL';
+      window.appState.auditFilterTeam = 'ALL';
+      window.appState.auditFilterCategory = 'ALL';
+      window.appState.auditSearchText = '';
+      renderApp();
+    };
+
+    window.manualRecordSessionSnapshot = async function() {
+      const { num, code } = getCurrentSessionInfo();
+      await recordMarketClosureSnapshot(num, code);
+      showToast(`📸 Instantánea de cierre ${code} contabilizada manualmente.`, 'success');
+      renderApp();
+    };
+
+    function getCategoryBadgeHtml(cat) {
+      const map = {
+        ENTREGA: { label: '📄 Entrega PDF', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+        LOGOTIPO: { label: '🎨 Logotipo', cls: 'bg-sky-100 text-sky-800 border-sky-200' },
+        MERCADO: { label: '🔔 Cierre/Apertura', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
+        DIVIDENDOS: { label: '🤝 Dividendos', cls: 'bg-indigo-100 text-indigo-800 border-indigo-200' },
+        CONSULTA_IA: { label: '🤖 Consulta IA', cls: 'bg-purple-100 text-purple-800 border-purple-200' },
+        BOLETIN: { label: '📢 Boletín', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
+        DOCENTE: { label: '🏛️ Ajuste Docente', cls: 'bg-slate-200 text-slate-800 border-slate-300' }
+      };
+      const cfg = map[cat] || { label: cat || 'Operación', cls: 'bg-slate-100 text-slate-700 border-slate-200' };
+      return `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border ${cfg.cls}">${cfg.label}</span>`;
+    }
+
+    function renderTeacherAuditHistoryView() {
+      const { code: curSessCode } = getCurrentSessionInfo();
+      const sessions = window.appState.marketSessions || [];
+      const allRecords = getUnifiedAuditRecords();
+      const filteredRecords = getFilteredAuditRecords();
+      const teams = Object.values(window.appState.teams || {}).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+
+      const sessionCodesSet = new Set([curSessCode]);
+      sessions.forEach(s => { if (s.sessionCode) sessionCodesSet.add(s.sessionCode); });
+      allRecords.forEach(r => { if (r.sessionCode) sessionCodesSet.add(r.sessionCode); });
+      const availableSessions = Array.from(sessionCodesSet).sort();
+
+      const fSession = window.appState.auditFilterSession || 'ALL';
+      const fTeam = window.appState.auditFilterTeam || 'ALL';
+      const fCat = window.appState.auditFilterCategory || 'ALL';
+      const fQuery = window.appState.auditSearchText || '';
+
+      return `
+        <div class="space-y-6">
+          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+            <div>
+              <div class="flex flex-wrap items-center gap-2 mb-1">
+                <h1 class="text-xl font-bold text-slate-900">📜 Historial Global de Operaciones y Cierres de Mercado</h1>
+                <span class="font-mono-num text-xs font-extrabold px-2.5 py-0.5 rounded-lg bg-slate-900 text-emerald-400">Sesión activa: ${curSessCode}</span>
+                <span class="font-mono-num text-xs font-bold px-2.5 py-0.5 rounded-lg ${window.appState.marketClosed ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}">
+                  ${window.appState.marketClosed ? '🔔 Mercado Cerrado' : '🟢 Mercado Abierto'}
+                </span>
+              </div>
+              <p class="text-xs sm:text-sm text-slate-500">Registro automático de entregas, cambios de logotipo, consultas IA, dividendos y cada vez que tocas la <strong>Campana de Cierre</strong>.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs shrink-0">
+              <button type="button" onclick="manualRecordSessionSnapshot()" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold shadow-sm">📸 Contabilizar Corte (${curSessCode})</button>
+              <button type="button" onclick="exportAuditHistoryExcel('FILTERED')" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm">📊 Excel (.xlsx) Vista Actual</button>
+              <button type="button" onclick="exportAuditHistoryExcel('GLOBAL')" class="px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold shadow-sm">📚 Excel (.xlsx) Completo (Sesiones y Equipos)</button>
+              <button type="button" onclick="exportAuditHistoryPdf('FILTERED')" class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold shadow-sm">📄 PDF Vista Actual</button>
+              <button type="button" onclick="exportAuditHistoryPdf('GLOBAL')" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">🖨️ PDF Informe Global</button>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+            <h2 class="text-base font-bold text-slate-900 mb-3">🔔 Cierres de Mercado Contabilizados (${sessions.length})</h2>
+            ${sessions.length === 0 ? `
+              <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+                Aún no se ha registrado ningún cierre de mercado. Cuando pulses <strong>"🟢 Mercado Abierto (Tocar Campana)"</strong> arriba a la derecha, quedará contabilizado aquí automáticamente con su código de sesión.
+              </div>
+            ` : `
+              <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                ${sessions.map(s => {
+                  const isSelected = fSession === s.sessionCode;
+                  return `
+                    <div class="p-4 rounded-2xl border transition ${isSelected ? 'bg-slate-900 text-white border-slate-900 shadow-md' : 'bg-slate-50 text-slate-800 border-slate-200'}">
+                      <div class="flex items-center justify-between gap-2 mb-2">
+                        <span class="font-mono-num text-xs font-extrabold px-2.5 py-1 rounded-lg ${isSelected ? 'bg-emerald-500 text-slate-950' : 'bg-slate-900 text-emerald-400'}">${s.sessionCode}</span>
+                        <span class="font-mono-num text-[11px] ${isSelected ? 'text-slate-300' : 'text-slate-500'}">${s.dateStr} · ${s.timeStr}</span>
+                      </div>
+                      <p class="text-xs font-bold mb-1">🏆 Líder al cierre: ${s.leaderTeamName} (${formatCurrency(s.leaderBalance)})</p>
+                      <p class="text-[11px] ${isSelected ? 'text-slate-300' : 'text-slate-500'} mb-3">${s.totalTeams} equipos · ${s.totalOperationsInSession} acciones contabilizadas</p>
+                      <div class="flex items-center gap-2">
+                        <button type="button" onclick="setAuditFilter('auditFilterSession', '${isSelected ? 'ALL' : s.sessionCode}')" class="flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold ${isSelected ? 'bg-white text-slate-900' : 'bg-white border border-slate-200 text-slate-800'}">${isSelected ? '✓ Filtrando sesión' : '🔍 Filtrar acciones'}</button>
+                        <button type="button" onclick="openSessionSnapshotModal('${s.id}')" class="py-1.5 px-2.5 rounded-xl text-[11px] font-bold bg-indigo-600 text-white">📊 Foto Cierre</button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </div>
+
+          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="text-base font-bold text-slate-900">🔎 Clasificación y Filtros de Operaciones (${filteredRecords.length} de ${allRecords.length})</h2>
+              ${(fSession !== 'ALL' || fTeam !== 'ALL' || fCat !== 'ALL' || fQuery !== '') ? `<button type="button" onclick="resetAuditFilters()" class="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-bold">✕ Limpiar filtros</button>` : ''}
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label class="block text-[11px] font-bold uppercase text-slate-500 mb-1">1. Por Cierre / Sesión</label>
+                <select onchange="setAuditFilter('auditFilterSession', this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold">
+                  <option value="ALL" ${fSession === 'ALL' ? 'selected' : ''}>🌐 Todas las sesiones (${availableSessions.length})</option>
+                  ${availableSessions.map(sc => `<option value="${sc}" ${fSession === sc ? 'selected' : ''}>🔔 ${sc}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold uppercase text-slate-500 mb-1">2. Por Equipo / Consultora</label>
+                <select onchange="setAuditFilter('auditFilterTeam', this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold">
+                  <option value="ALL" ${fTeam === 'ALL' ? 'selected' : ''}>👥 Todos los equipos (${teams.length})</option>
+                  ${teams.map(t => `<option value="${t.code}" ${fTeam === t.code ? 'selected' : ''}>🏢 ${t.name} (${t.code})</option>`).join('')}
+                  <option value="MINISTERIO" ${fTeam === 'MINISTERIO' ? 'selected' : ''}>🏛️ Ministerio (Profesor)</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold uppercase text-slate-500 mb-1">3. Tipo de Acción</label>
+                <select onchange="setAuditFilter('auditFilterCategory', this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold">
+                  <option value="ALL" ${fCat === 'ALL' ? 'selected' : ''}>📋 Todas las acciones</option>
+                  <option value="ENTREGA" ${fCat === 'ENTREGA' ? 'selected' : ''}>📄 Entregas de PDF</option>
+                  <option value="LOGOTIPO" ${fCat === 'LOGOTIPO' ? 'selected' : ''}>🎨 Cambios y Premios de Logotipo</option>
+                  <option value="MERCADO" ${fCat === 'MERCADO' ? 'selected' : ''}>🔔 Cierres/Aperturas de Mercado</option>
+                  <option value="DIVIDENDOS" ${fCat === 'DIVIDENDOS' ? 'selected' : ''}>🤝 Reparto de Dividendos</option>
+                  <option value="CONSULTA_IA" ${fCat === 'CONSULTA_IA' ? 'selected' : ''}>🤖 Consultas Director IA</option>
+                  <option value="BOLETIN" ${fCat === 'BOLETIN' ? 'selected' : ''}>📢 Boletín Oficial</option>
+                  <option value="DOCENTE" ${fCat === 'DOCENTE' ? 'selected' : ''}>🏛️ Ajustes Manuales Docente</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold uppercase text-slate-500 mb-1">4. Búsqueda Rápida</label>
+                <input type="text" value="${fQuery.replace(/"/g, '&quot;')}" oninput="setAuditFilter('auditSearchText', this.value)" placeholder="Buscar encargo, alumno, logo..." class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" />
+              </div>
+            </div>
+
+            ${filteredRecords.length === 0 ? `
+              <div class="p-8 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+                No hay operaciones que coincidan con los filtros seleccionados.
+              </div>
+            ` : `
+              <div class="overflow-x-auto border border-slate-200 rounded-2xl">
+                <table class="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr class="bg-slate-900 text-white text-[11px] uppercase tracking-wider">
+                      <th class="py-3 px-3">Sesión</th>
+                      <th class="py-3 px-3">Fecha / Hora</th>
+                      <th class="py-3 px-3">Consultora</th>
+                      <th class="py-3 px-3">Tipo</th>
+                      <th class="py-3 px-3">Descripción y Detalle</th>
+                      <th class="py-3 px-3 text-right">Impacto (€)</th>
+                      <th class="py-3 px-3 text-right">Saldo Tras Op.</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${filteredRecords.map(r => `
+                      <tr class="hover:bg-slate-50">
+                        <td class="py-3 px-3 font-mono-num font-extrabold whitespace-nowrap"><span class="px-2 py-0.5 rounded bg-slate-100 border border-slate-300">${r.sessionCode}</span></td>
+                        <td class="py-3 px-3 font-mono-num text-[11px] text-slate-500 whitespace-nowrap"><div>${r.dateStr}</div><div>${r.timeStr}</div></td>
+                        <td class="py-3 px-3"><div class="font-bold text-slate-900">${r.teamName}</div><div class="font-mono-num text-[10px] text-slate-400">${r.teamCode}</div></td>
+                        <td class="py-3 px-3 whitespace-nowrap">${getCategoryBadgeHtml(r.category)}</td>
+                        <td class="py-3 px-3 max-w-md"><div class="font-bold text-slate-800">${r.summary}</div>${r.details ? `<div class="text-[11px] text-slate-500 mt-0.5 leading-snug">${r.details}</div>` : ''}</td>
+                        <td class="py-3 px-3 text-right font-mono-num font-bold whitespace-nowrap ${r.amountDelta > 0 ? 'text-emerald-600' : r.amountDelta < 0 ? 'text-rose-600' : 'text-slate-400'}">${r.amountDelta !== 0 ? `${r.amountDelta > 0 ? '+' : ''}${formatCurrency(r.amountDelta)}` : '—'}</td>
+                        <td class="py-3 px-3 text-right font-mono-num font-extrabold text-slate-800 whitespace-nowrap">${r.balanceAfter !== null && r.balanceAfter !== undefined ? formatCurrency(r.balanceAfter) : '—'}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    window.openSessionSnapshotModal = function(closureId) {
+      const snap = (window.appState.marketSessions || []).find(s => s.id === closureId);
+      if (!snap) return;
+      showModal(`
+        <div class="p-6 sm:p-8 overflow-y-auto">
+          <div class="pb-4 border-b border-slate-100 mb-4">
+            <span class="font-mono-num text-xs font-extrabold px-2.5 py-0.5 rounded bg-slate-900 text-emerald-400">${snap.sessionCode}</span>
+            <h3 class="text-lg font-extrabold text-slate-900 mt-1">Instantánea Oficial al Cierre (${snap.dateStr} · ${snap.timeStr})</h3>
+            <p class="text-xs text-slate-500">${snap.totalOperationsInSession} acciones contabilizadas en esta sesión</p>
+          </div>
+          <div class="overflow-x-auto border border-slate-200 rounded-xl mb-5">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr class="bg-slate-900 text-white text-[11px] uppercase">
+                  <th class="py-2.5 px-3">Pos.</th>
+                  <th class="py-2.5 px-3">Consultora</th>
+                  <th class="py-2.5 px-3 text-center">Trabajos</th>
+                  <th class="py-2.5 px-3 text-center">Media</th>
+                  <th class="py-2.5 px-3">Logotipo</th>
+                  <th class="py-2.5 px-3 text-right">Capital</th>
+                  <th class="py-2.5 px-3 text-right">Extra C2/C5</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${(snap.teamSnapshots || []).map(ts => `
+                  <tr>
+                    <td class="py-2.5 px-3 font-mono-num font-extrabold">#${ts.rank}</td>
+                    <td class="py-2.5 px-3 font-bold text-slate-900">${ts.teamName}</td>
+                    <td class="py-2.5 px-3 text-center font-mono-num">${ts.completed}/${ts.minQuota}</td>
+                    <td class="py-2.5 px-3 text-center font-mono-num">${ts.avgScore !== null ? ts.avgScore.toFixed(2) : '—'}</td>
+                    <td class="py-2.5 px-3 text-[11px] text-slate-600">${ts.logoSpecs}</td>
+                    <td class="py-2.5 px-3 text-right font-mono-num font-bold text-emerald-700">${formatCurrency(ts.balance)}</td>
+                    <td class="py-2.5 px-3 text-right font-mono-num font-bold">+${Number(ts.extraPts || 0).toFixed(2)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+          <div class="flex justify-end"><button type="button" onclick="closeModal()" class="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">Cerrar</button></div>
+        </div>
+      `);
+    };
+
+    window.exportAuditHistoryExcel = function(mode = 'GLOBAL') {
+      if (!window.XLSX) { showToast('Librería Excel no disponible en este navegador.', 'error'); return; }
+      const records = mode === 'FILTERED' ? getFilteredAuditRecords() : getUnifiedAuditRecords();
+      const sessions = window.appState.marketSessions || [];
+      const teams = Object.values(window.appState.teams || {}).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+      const wb = window.XLSX.utils.book_new();
+
+      const mapRow = (r) => ({
+        'Sesión / Cierre': r.sessionCode,
+        'Fecha': r.dateStr,
+        'Hora': r.timeStr,
+        'Código Equipo': r.teamCode,
+        'Consultora': r.teamName,
+        'Categoría': r.category,
+        'Acción': r.actionType,
+        'Encargo': r.taskId || '-',
+        'Resumen': r.summary,
+        'Detalle': r.details || '',
+        'Impacto (€)': Number(r.amountDelta) || 0,
+        'Saldo Tras Op. (€)': r.balanceAfter !== null && r.balanceAfter !== undefined ? Number(r.balanceAfter) : '',
+        'Nota': r.score !== null && r.score !== undefined ? Number(r.score) : ''
+      });
+
+      const colWidths = [
+        { wch: 14 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 24 },
+        { wch: 14 }, { wch: 20 }, { wch: 10 }, { wch: 42 }, { wch: 48 },
+        { wch: 18 }, { wch: 20 }, { wch: 8 }
+      ];
+
+      const wsMain = window.XLSX.utils.json_to_sheet(records.length ? records.map(mapRow) : [{ 'Info': 'Sin registros' }]);
+      wsMain['!cols'] = colWidths;
+      window.XLSX.utils.book_append_sheet(wb, wsMain, mode === 'FILTERED' ? 'Vista_Filtrada' : 'Historial_Global');
+
+      const closureRows = [];
+      sessions.forEach(s => (s.teamSnapshots || []).forEach(ts => closureRows.push({
+        'Sesión': s.sessionCode, 'Fecha': s.dateStr, 'Hora': s.timeStr, 'Posición': ts.rank,
+        'Código': ts.teamCode, 'Consultora': ts.teamName, 'Capital Cierre (€)': ts.balance,
+        'Trabajos': `${ts.completed}/${ts.minQuota}`, 'Media': ts.avgScore ?? '', 'Extra C2/C5': ts.extraPts,
+        'Logotipo': ts.logoSpecs, 'Coste Logo (€)': ts.logoCost, 'Ops en Sesión': ts.sessionOpsCount
+      })));
+      const wsClosures = window.XLSX.utils.json_to_sheet(closureRows.length ? closureRows : [{ 'Info': 'Sin cierres aún' }]);
+      wsClosures['!cols'] = [
+        { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 9 }, { wch: 14 }, { wch: 24 },
+        { wch: 18 }, { wch: 18 }, { wch: 11 }, { wch: 12 }, { wch: 22 }, { wch: 16 }, { wch: 13 }
+      ];
+      window.XLSX.utils.book_append_sheet(wb, wsClosures, 'Cierres_de_Mercado');
+
+      if (mode === 'GLOBAL') {
+        const allGlobal = getUnifiedAuditRecords();
+        teams.forEach(t => {
+          const tRecs = allGlobal.filter(r => r.teamCode === t.code);
+          const safeName = `${t.code}_${t.name}`.replace(/[\/?*[\]:]/g, '').slice(0, 31);
+          const wsTeam = window.XLSX.utils.json_to_sheet(tRecs.length ? tRecs.map(mapRow) : [{ 'Consultora': t.name, 'Info': 'Sin operaciones' }]);
+          wsTeam['!cols'] = colWidths;
+          window.XLSX.utils.book_append_sheet(wb, wsTeam, safeName);
+        });
+      }
+
+      const d = new Date().toISOString().slice(0, 10);
+      window.XLSX.writeFile(wb, mode === 'FILTERED' ? `EcoConsultora_Filtrado_${d}.xlsx` : `EcoConsultora_Global_Sesiones_${d}.xlsx`);
+      showToast('📊 Archivo Excel (.xlsx) descargado correctamente.', 'success');
+    };
+
+    window.exportAuditHistoryPdf = function(mode = 'GLOBAL') {
+      if (!window.jspdf || !window.jspdf.jsPDF) { showToast('Librería PDF no disponible en este navegador.', 'error'); return; }
+      const { jsPDF } = window.jspdf;
+      const docPdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+      const records = mode === 'FILTERED' ? getFilteredAuditRecords() : getUnifiedAuditRecords();
+      const sessions = window.appState.marketSessions || [];
+      const teams = Object.values(window.appState.teams || {}).sort((a, b) => b.balance - a.balance);
+      const nowStr = new Date().toLocaleString('es-ES');
+
+      docPdf.setFillColor(15, 23, 42);
+      docPdf.rect(0, 0, 297, 24, 'F');
+      docPdf.setTextColor(52, 211, 153);
+      docPdf.setFontSize(9);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.text('ECOCONSULTORA SAN JERONIMO · CULTURA CIENTIFICA 4º ESO', 14, 9);
+
+      docPdf.setTextColor(255, 255, 255);
+      docPdf.setFontSize(13.5);
+      docPdf.text(
+        mode === 'FILTERED'
+          ? 'Informe Filtrado de Operaciones de Mercado'
+          : 'Registro Global de Operaciones, Cierres de Mercado e Historial por Equipos',
+        14,
+        17
+      );
+
+      docPdf.setFontSize(8.5);
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setTextColor(203, 213, 225);
+      docPdf.text(`Generado: ${nowStr} | Operaciones: ${records.length} | Cierres: ${sessions.length}`, 283, 17, { align: 'right' });
+
+      let y = 30;
+      if (sessions.length > 0 && mode === 'GLOBAL') {
+        docPdf.setTextColor(15, 23, 42);
+        docPdf.setFontSize(10.5);
+        docPdf.setFont('helvetica', 'bold');
+        docPdf.text('1. Resumen de Cierres de Mercado Contabilizados', 14, y);
+        y += 3;
+
+        docPdf.autoTable({
+          startY: y,
+          head: [['Sesión', 'Fecha y Hora', 'Consultora Líder al Cierre', 'Capital Líder', 'Equipos', 'Acciones Sesión']],
+          body: sessions.map(s => [s.sessionCode, `${s.dateStr} ${s.timeStr}`, s.leaderTeamName, formatCurrency(s.leaderBalance), String(s.totalTeams), String(s.totalOperationsInSession)]),
+          styles: { fontSize: 8, cellPadding: 2.2 },
+          headStyles: { fillColor: [6, 95, 70], textColor: 255, fontStyle: 'bold' },
+          alternateRowStyles: { fillColor: [248, 250, 252] },
+          margin: { left: 14, right: 14 }
+        });
+        y = docPdf.lastAutoTable.finalY + 8;
+      }
+
+      docPdf.setTextColor(15, 23, 42);
+      docPdf.setFontSize(10.5);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.text(mode === 'FILTERED' ? 'Registro Detallado (Vista Filtrada)' : '2. Historial Cronológico Global de Operaciones', 14, y);
+      y += 3;
+
+      docPdf.autoTable({
+        startY: y,
+        head: [['Sesión', 'Fecha/Hora', 'Consultora', 'Categoría', 'Operación y Detalle', 'Impacto', 'Saldo Final']],
+        body: records.map(r => [
+          r.sessionCode, `${r.dateStr}
+${r.timeStr}`, `${r.teamName}
+(${r.teamCode})`, r.category,
+          `${r.summary}${r.details ? `
+${r.details}` : ''}`,
+          r.amountDelta !== 0 ? `${r.amountDelta > 0 ? '+' : ''}${formatCurrency(r.amountDelta)}` : '-',
+          r.balanceAfter !== null && r.balanceAfter !== undefined ? formatCurrency(r.balanceAfter) : '-'
+        ]),
+        styles: { fontSize: 7.5, cellPadding: 2, overflow: 'linebreak' },
+        headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+        columnStyles: {
+          0: { cellWidth: 18, fontStyle: 'bold' },
+          1: { cellWidth: 22 },
+          2: { cellWidth: 38 },
+          3: { cellWidth: 24 },
+          4: { cellWidth: 117 },
+          5: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+          6: { cellWidth: 26, halign: 'right', fontStyle: 'bold' }
+        },
+        alternateRowStyles: { fillColor: [248, 250, 252] },
+        margin: { left: 14, right: 14 }
+      });
+
+      if (mode === 'GLOBAL' && teams.length > 0) {
+        const allGlobal = getUnifiedAuditRecords();
+        teams.forEach(t => {
+          const tRecs = allGlobal.filter(r => r.teamCode === t.code);
+          docPdf.addPage();
+          docPdf.setFillColor(15, 23, 42);
+          docPdf.rect(0, 0, 297, 18, 'F');
+          docPdf.setTextColor(255, 255, 255);
+          docPdf.setFontSize(11);
+          docPdf.setFont('helvetica', 'bold');
+          docPdf.text(`Historial Individual: ${t.name} (${t.code})`, 14, 11.5);
+          docPdf.setFontSize(9);
+          docPdf.setTextColor(52, 211, 153);
+          docPdf.text(`Saldo Actual: ${formatCurrency(t.balance)} | Operaciones: ${teamRecs.length}`, 283, 11.5, { align: 'right' });
+
+          docPdf.autoTable({
+            startY: 24,
+            head: [['Sesión', 'Fecha/Hora', 'Categoría', 'Descripción de la Acción', 'Impacto (€)', 'Saldo Tras Op.']],
+            body: tRecs.length ? tRecs.map(r => [r.sessionCode, `${r.dateStr} ${r.timeStr}`, r.category, `${r.summary}${r.details ? ` — ${r.details}` : ''}`, r.amountDelta !== 0 ? `${r.amountDelta > 0 ? '+' : ''}${formatCurrency(r.amountDelta)}` : '-', r.balanceAfter !== null && r.balanceAfter !== undefined ? formatCurrency(r.balanceAfter) : '-']) : [['-', '-', '-', 'Sin operaciones registradas para esta consultora.', '-', formatCurrency(t.balance)]],
+            styles: { fontSize: 8, cellPadding: 2.2, overflow: 'linebreak' },
+            headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
+            columnStyles: {
+              0: { cellWidth: 20, fontStyle: 'bold' },
+              1: { cellWidth: 32 },
+              2: { cellWidth: 26 },
+              3: { cellWidth: 139 },
+              4: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+              5: { cellWidth: 26, halign: 'right', fontStyle: 'bold' }
+            },
+            alternateRowStyles: { fillColor: [248, 250, 252] },
+            margin: { left: 14, right: 14 }
+          });
+        });
+      }
+
+      const totalPages = docPdf.internal.getNumberOfPages();
+      for (let i = 1; i <= totalPages; i++) {
+        docPdf.setPage(i);
+        docPdf.setFontSize(7.5);
+        docPdf.setTextColor(148, 163, 184);
+        docPdf.text(`EcoConsultora San Jerónimo · Página ${i} de ${totalPages}`, 283, 204, { align: 'right' });
+      }
+
+      const d = new Date().toISOString().slice(0, 10);
+      docPdf.save(mode === 'FILTERED' ? `EcoConsultora_Historial_Filtrado_${d}.pdf` : `EcoConsultora_Informe_Global_Sesiones_${d}.pdf`);
+      showToast('📄 PDF optimizado generado y descargado.', 'success');
+    };
 
     initApp();
   </script>
