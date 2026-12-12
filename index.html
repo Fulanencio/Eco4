@@ -5373,8 +5373,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
         const cleanPdfText = (val) => String(val ?? '-')
           .replace(/€/g, ' EUR')
           .replace(/[—–]/g, '-')
-          .replace(/[^	
- -ÿ]/g, '')
+          .replace(/[^\t\n\r\x20-\xFF]/g, '')
           .trim();
 
         const fmtPdfMoney = (val) => {
