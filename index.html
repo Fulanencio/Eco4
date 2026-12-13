@@ -1479,20 +1479,8 @@
               : 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400'} ${isTeacherAccount() ? '' : 'opacity-70'}">
             ${classOpen ? '🏫 Aula abierta · Cerrar' : '🔒 Aula cerrada · Abrir'}${isTeacherAccount() ? '' : ' ⚠️'}
           </button>`;
-        const aiSt = window.appState.aiStatus || { state: 'unknown' };
-        const aiBtn = useLocalFallback ? '' : `
-          <button type="button" onclick="testGeminiConnection()"
-            title="${aiSt.state === 'ok' ? 'La IA respondió correctamente. Pulsa para volver a probar.' : aiSt.state === 'error' ? ('Error de la IA: ' + (aiSt.msg || '') + ' · Pulsa para volver a probar.') : 'Pulsa para comprobar que la IA responde.'}"
-            class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition border ${aiSt.state === 'ok'
-              ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-200 border-emerald-400/40'
-              : aiSt.state === 'error'
-                ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400'
-                : 'bg-slate-700/60 hover:bg-slate-700 text-slate-200 border-slate-500/50'}">
-            ${aiSt.state === 'ok' ? '🤖 IA OK' : aiSt.state === 'error' ? '🤖 IA con error' : aiSt.state === 'testing' ? '🤖 Probando…' : '🤖 Probar IA'}
-          </button>`;
         finBar.innerHTML = `
           ${classBtn}
-          ${aiBtn}
           <button type="button" onclick="toggleMarketClosed()"
             class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition border ${window.appState.marketClosed
               ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400'
@@ -2410,6 +2398,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         annulledByAuthorship: Boolean(evalResult.annulledByAuthorship),
         annulmentReason: evalResult.annulmentReason || '',
         aiGeneratedPenalty: Boolean(evalResult.aiGeneratedPenalty),
+        aiUsagePct: (typeof evalResult.aiUsagePct === 'number') ? evalResult.aiUsagePct : null,
         offTopic: Boolean(evalResult.offTopic),
         plagiarismRisk: maxPlagiarism,
         plagiarismSource: copiedFromTeam,
@@ -4218,7 +4207,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
     // =========================================================================
     const BASE_TITLE = document.title;
 
-    function playAlertBeep() {
+    function playAlertBeep(force = false) {
+      if (!force && !isAlertSoundOn()) return;
       try {
         const Ctx = window.AudioContext || window.webkitAudioContext;
         if (!Ctx) return;
@@ -4245,7 +4235,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       playAlertBeep();
       showToast(
         isPending
-          ? `⏳ ${sub.teamName} (${sub.taskId}) está esperando tu calificación: la IA no pudo corregir. Mira 🧾 Revisiones o pulsa "IA" para probarla.`
+          ? `⏳ ${sub.teamName} (${sub.taskId}) está esperando tu calificación: la IA no pudo corregir. Mira 🧾 Revisiones y prueba la IA en Equipos, IA y Boletín.`
           : `🚩 ${sub.teamName} (${sub.taskId}): entrega con alerta grave. Mira 🧾 Revisiones.`,
         isPending ? 'warning' : 'error'
       );
@@ -4413,6 +4403,262 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
     };
 
     // =========================================================================
+    // SONIDO DE AVISOS Y ESTADÍSTICAS DE USO DE IA
+    // =========================================================================
+    function isAlertSoundOn() {
+      if (window.appState.alertSoundOn === undefined) {
+        try { window.appState.alertSoundOn = localStorage.getItem('eco_alert_sound') !== 'off'; }
+        catch (e) { window.appState.alertSoundOn = true; }
+      }
+      return window.appState.alertSoundOn;
+    }
+
+    window.toggleAlertSound = function() {
+      const next = !isAlertSoundOn();
+      window.appState.alertSoundOn = next;
+      try { localStorage.setItem('eco_alert_sound', next ? 'on' : 'off'); } catch (e) { /* sin almacenamiento */ }
+      if (next) playAlertBeep(true);
+      renderApp();
+    };
+
+    const AI_FLAG_THRESHOLD = 50;
+
+    // Índice 0-100 de "indicios de IA" a partir del texto (mismos marcadores que la detección automática)
+    function estimateAiIndexFromText(text) {
+      const clean = (text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const markers = [
+        'en conclusion,', 'cabe destacar que', 'es fundamental senalar', 'desempena un papel crucial',
+        'impacto multifacetico', 'abordar este desafio', 'en resumen,', 'a continuacion, se presentan',
+        'es importante tener en cuenta', 'de vital importancia', 'mitigar los efectos', 'fomentar la adopcion',
+        'paradigma energetico', 'transicion hacia un futuro mas sostenible', 'en ultima instancia,'
+      ];
+      const hits = markers.filter(m => clean.includes(m)).length;
+      const bulletColon = ((text || '').match(/(?:^|\n|\s)[•\-*]\s*[A-ZÁÉÍÓÚÑ][^:\n]{3,40}:/g) || []).length;
+      return Math.min(100, hits * 17 + Math.min(bulletColon * 4, 16));
+    }
+
+    function getAiUsageRows() {
+      return (window.appState.submissions || []).map(s => {
+        const hasModel = typeof s.aiUsagePct === 'number' && Number.isFinite(s.aiUsagePct);
+        const base = hasModel ? Math.min(100, Math.max(0, s.aiUsagePct)) : estimateAiIndexFromText(s.content || '');
+        const idx = s.aiGeneratedPenalty ? Math.max(base, 85) : base;
+        return {
+          id: s.id,
+          teamCode: s.teamCode,
+          teamName: s.teamName,
+          taskId: s.taskId,
+          idx: Math.round(idx),
+          source: hasModel ? 'Estimación de la IA' : 'Indicios en el texto',
+          penalized: Boolean(s.aiGeneratedPenalty),
+          queries: Number(s.aiQueries) || 0,
+          score: Number(s.score) || 0,
+          pending: s.status === 'PENDING',
+          timestamp: s.timestamp || ''
+        };
+      });
+    }
+
+    function getAiTeamStats(rows) {
+      return Object.values(window.appState.teams || {}).map(t => {
+        const mine = rows.filter(r => r.teamCode === t.code);
+        const n = mine.length;
+        const totalQueries = Object.values(t.aiQueriesByTask || {}).reduce((a, v) => a + (Number(v) || 0), 0);
+        return {
+          code: t.code,
+          name: t.name,
+          n,
+          avgIdx: n ? mine.reduce((a, r) => a + r.idx, 0) / n : 0,
+          maxIdx: n ? Math.max(...mine.map(r => r.idx)) : 0,
+          flagged: mine.filter(r => r.idx >= AI_FLAG_THRESHOLD).length,
+          penalized: mine.filter(r => r.penalized).length,
+          totalQueries,
+          avgQueries: n ? totalQueries / n : 0
+        };
+      }).sort((a, b) => b.avgIdx - a.avgIdx);
+    }
+
+    function getAiGlobalStats(rows, teamStats) {
+      const n = rows.length;
+      const totalQueries = teamStats.reduce((a, t) => a + t.totalQueries, 0);
+      const buckets = [
+        { label: '0–24 %', min: 0, max: 24 },
+        { label: '25–49 %', min: 25, max: 49 },
+        { label: '50–74 %', min: 50, max: 74 },
+        { label: '75–100 %', min: 75, max: 100 }
+      ].map(b => ({ ...b, count: rows.filter(r => r.idx >= b.min && r.idx <= b.max).length }));
+      return {
+        n,
+        avgIdx: n ? rows.reduce((a, r) => a + r.idx, 0) / n : 0,
+        flagged: rows.filter(r => r.idx >= AI_FLAG_THRESHOLD).length,
+        penalized: rows.filter(r => r.penalized).length,
+        fromModel: rows.filter(r => r.source === 'Estimación de la IA').length,
+        totalQueries,
+        avgQueries: n ? totalQueries / n : 0,
+        buckets
+      };
+    }
+
+    const fmt1 = (n) => (Math.round((Number(n) || 0) * 10) / 10).toLocaleString('es-ES');
+
+    function aiBarHtml(pct) {
+      const color = pct >= 75 ? 'bg-rose-500' : pct >= 50 ? 'bg-amber-500' : 'bg-emerald-500';
+      return `<div class="inline-flex items-center gap-2"><div class="h-2 w-20 rounded-full bg-slate-100 overflow-hidden"><div class="h-2 ${color}" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div><span class="font-mono-num text-xs font-bold text-slate-800">${fmt1(pct)} %</span></div>`;
+    }
+
+    window.toggleAiStats = function() {
+      window.appState.reviewsStatsOpen = !window.appState.reviewsStatsOpen;
+      renderApp();
+    };
+
+    window.setAiStatsMode = function(mode) {
+      window.appState.aiStatsMode = mode;
+      renderApp();
+    };
+
+    window.exportAiStatsExcel = function() {
+      if (!window.XLSX) { showToast('Librería Excel no disponible.', 'error'); return; }
+      const rows = getAiUsageRows();
+      const teamStats = getAiTeamStats(rows);
+      const g = getAiGlobalStats(rows, teamStats);
+      const wb = window.XLSX.utils.book_new();
+      const globalSheet = [
+        { Indicador: 'Entregas analizadas', Valor: g.n },
+        { Indicador: 'Índice medio de IA (%)', Valor: Math.round(g.avgIdx * 10) / 10 },
+        { Indicador: `Entregas con indicios (≥${AI_FLAG_THRESHOLD} %)`, Valor: g.flagged },
+        { Indicador: 'Penalizadas por IA', Valor: g.penalized },
+        { Indicador: 'Con estimación de la IA (resto: indicios en el texto)', Valor: g.fromModel },
+        { Indicador: 'Consultas totales al mentor IA', Valor: g.totalQueries },
+        { Indicador: 'Consultas por entrega (media)', Valor: Math.round(g.avgQueries * 10) / 10 },
+        ...g.buckets.map(b => ({ Indicador: `Entregas con ${b.label}`, Valor: b.count }))
+      ];
+      window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(globalSheet), 'Global');
+      window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(teamStats.map(t => ({
+        Equipo: t.name, Entregas: t.n, 'Índice medio IA (%)': Math.round(t.avgIdx * 10) / 10, 'Índice máximo (%)': t.maxIdx,
+        [`Con indicios (≥${AI_FLAG_THRESHOLD} %)`]: t.flagged, 'Penalizadas por IA': t.penalized,
+        'Consultas al mentor': t.totalQueries, 'Consultas por entrega': Math.round(t.avgQueries * 10) / 10
+      }))), 'Por equipo');
+      window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet([...rows].sort((a, b) => b.idx - a.idx).map(r => ({
+        Equipo: r.teamName, Encargo: r.taskId, 'IA (%)': r.idx, Fuente: r.source, 'Penalizada por IA': r.penalized ? 'Sí' : 'No',
+        'Consultas al mentor': r.queries, Nota: r.pending ? 'Pendiente' : r.score, Hora: r.timestamp
+      }))), 'Trabajos por % IA');
+      window.XLSX.writeFile(wb, `EcoConsultora_Estadisticas_IA_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      showToast('📥 Estadísticas de IA exportadas a Excel.', 'success');
+    };
+
+    function renderAiStatsPanel() {
+      const modes = [
+        { id: 'global', label: '🌐 Global' },
+        { id: 'teams', label: '👥 Por equipo' },
+        { id: 'works', label: '📄 Trabajos por % de IA' }
+      ];
+      const mode = modes.some(m => m.id === window.appState.aiStatsMode) ? window.appState.aiStatsMode : 'global';
+      const rows = getAiUsageRows();
+      const teamStats = getAiTeamStats(rows);
+      const g = getAiGlobalStats(rows, teamStats);
+      const th = 'px-3 py-2 text-left text-[11px] font-bold uppercase tracking-wider text-slate-500';
+      const td = 'px-3 py-2.5 text-xs text-slate-800';
+
+      let body = '';
+      if (rows.length === 0) {
+        body = '<p class="text-xs text-slate-500 py-6 text-center">Todavía no hay entregas que analizar.</p>';
+      } else if (mode === 'global') {
+        const kpi = (label, value, sub = '') => `
+          <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">${label}</p>
+            <p class="font-mono-num text-2xl font-extrabold text-slate-900 mt-0.5">${value}</p>
+            ${sub ? `<p class="text-[11px] text-slate-500 mt-0.5">${sub}</p>` : ''}
+          </div>`;
+        body = `
+          <div class="grid grid-cols-2 lg:grid-cols-3 gap-3">
+            ${kpi('Entregas analizadas', g.n)}
+            ${kpi('Índice medio de IA', `${fmt1(g.avgIdx)} %`)}
+            ${kpi(`Con indicios (≥${AI_FLAG_THRESHOLD} %)`, `${g.flagged} <span class="text-sm text-slate-500">(${fmt1(g.n ? (g.flagged / g.n) * 100 : 0)} %)</span>`)}
+            ${kpi('Penalizadas por IA', `${g.penalized} <span class="text-sm text-slate-500">(${fmt1(g.n ? (g.penalized / g.n) * 100 : 0)} %)</span>`)}
+            ${kpi('Consultas al mentor IA', g.totalQueries, `${fmt1(g.avgQueries)} por entrega`)}
+            ${kpi('Origen de la estimación', `${g.fromModel}/${g.n}`, 'con estimación de la IA; el resto por indicios en el texto')}
+          </div>
+          <div class="mt-4">
+            <p class="text-xs font-bold text-slate-700 mb-2">Distribución de entregas por % de IA</p>
+            <div class="space-y-2">
+              ${g.buckets.map(b => `
+                <div class="flex items-center gap-3 text-xs">
+                  <span class="w-20 font-mono-num font-bold text-slate-600">${b.label}</span>
+                  <div class="flex-1 h-3 rounded-full bg-slate-100 overflow-hidden"><div class="h-3 ${b.min >= 75 ? 'bg-rose-500' : b.min >= 50 ? 'bg-amber-500' : 'bg-emerald-500'}" style="width:${g.n ? (b.count / g.n) * 100 : 0}%"></div></div>
+                  <span class="w-24 text-right font-mono-num text-slate-700">${b.count} (${fmt1(g.n ? (b.count / g.n) * 100 : 0)} %)</span>
+                </div>`).join('')}
+            </div>
+          </div>`;
+      } else if (mode === 'teams') {
+        body = `
+          <div class="overflow-x-auto border border-slate-200 rounded-2xl">
+            <table class="w-full border-collapse">
+              <thead><tr class="bg-slate-50 border-b border-slate-200">
+                <th class="${th}">Equipo</th><th class="${th}">Entregas</th><th class="${th}">Índice medio de IA</th>
+                <th class="${th}">Máximo</th><th class="${th}">Con indicios</th><th class="${th}">Penalizadas</th>
+                <th class="${th}">Consultas mentor</th><th class="${th}">Por entrega</th>
+              </tr></thead>
+              <tbody class="divide-y divide-slate-100">
+                ${teamStats.map(t => `
+                  <tr>
+                    <td class="${td} font-bold">${escapeHtml(t.name)}</td>
+                    <td class="${td} font-mono-num">${t.n}</td>
+                    <td class="${td}">${t.n ? aiBarHtml(t.avgIdx) : '<span class="text-slate-400">—</span>'}</td>
+                    <td class="${td} font-mono-num">${t.n ? `${t.maxIdx} %` : '—'}</td>
+                    <td class="${td} font-mono-num">${t.flagged}</td>
+                    <td class="${td} font-mono-num ${t.penalized ? 'text-rose-700 font-bold' : ''}">${t.penalized}</td>
+                    <td class="${td} font-mono-num">${t.totalQueries}</td>
+                    <td class="${td} font-mono-num">${t.n ? fmt1(t.avgQueries) : '—'}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>`;
+      } else {
+        const sorted = [...rows].sort((a, b) => (b.idx - a.idx) || (b.queries - a.queries));
+        body = `
+          <div class="overflow-auto border border-slate-200 rounded-2xl max-h-[28rem]">
+            <table class="w-full border-collapse">
+              <thead class="sticky top-0"><tr class="bg-slate-50 border-b border-slate-200">
+                <th class="${th}">#</th><th class="${th}">Equipo</th><th class="${th}">Encargo</th><th class="${th}">% de IA</th>
+                <th class="${th}">Fuente</th><th class="${th}">Penalizada</th><th class="${th}">Consultas</th><th class="${th}">Nota</th><th class="${th}"></th>
+              </tr></thead>
+              <tbody class="divide-y divide-slate-100">
+                ${sorted.map((r, i) => `
+                  <tr>
+                    <td class="${td} font-mono-num text-slate-400">${i + 1}</td>
+                    <td class="${td} font-bold">${escapeHtml(r.teamName)}</td>
+                    <td class="${td} font-mono-num">${escapeHtml(r.taskId)}</td>
+                    <td class="${td}">${aiBarHtml(r.idx)}</td>
+                    <td class="${td} text-[11px] text-slate-500">${r.source}</td>
+                    <td class="${td}">${r.penalized ? '<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[11px] font-bold">Sí</span>' : '<span class="text-slate-400">No</span>'}</td>
+                    <td class="${td} font-mono-num">${r.queries}</td>
+                    <td class="${td} font-mono-num">${r.pending ? '⏳' : r.score.toFixed(1)}</td>
+                    <td class="${td}"><button type="button" onclick="openReviewModal('${r.id}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold whitespace-nowrap">Revisar</button></td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>`;
+      }
+
+      return `
+        <div class="bg-white rounded-2xl p-5 border border-indigo-200 shadow-sm space-y-4">
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base font-extrabold text-slate-900">📈 Estadísticas de uso de IA</h2>
+              <p class="text-[11px] text-slate-500 mt-0.5">Orientativas, no una prueba: ningún detector de IA es fiable al 100 %. Úsalas para decidir qué trabajos mirar tú, no para penalizar sin revisar.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="inline-flex flex-wrap gap-1 p-1 rounded-2xl bg-slate-100">
+                ${modes.map(m => `<button type="button" onclick="setAiStatsMode('${m.id}')" class="px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${mode === m.id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-white'}">${m.label}</button>`).join('')}
+              </div>
+              <button type="button" onclick="exportAiStatsExcel()" class="inline-flex items-center justify-center h-10 px-3.5 rounded-xl text-xs font-bold whitespace-nowrap bg-emerald-600 hover:bg-emerald-700 text-white">📥 Excel</button>
+            </div>
+          </div>
+          ${body}
+          <p class="text-[11px] text-slate-400">El "% de IA" es la estimación que hace la IA al corregir cada entrega; en las entregas anteriores a esta versión se calcula por indicios en el texto (muletillas típicas y listas con negritas). Las marcadas como "hechas con IA" cuentan siempre como 85 % o más.</p>
+        </div>`;
+    }
+
+    // =========================================================================
     // PANEL DE REVISIONES DEL PROFESOR (entregas pendientes y con alertas)
     // =========================================================================
     const DEFENSE_PCT = { CORRECTA: 5, NORMAL: 0, INCORRECTA: -5 };
@@ -4575,6 +4821,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
               <div class="grid grid-cols-2 gap-2 shrink-0">
                 <button type="button" onclick="setReviewsShowAll(false)" class="${btnBase} border ${!showAll ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}">Por revisar (${pendingItems.length})</button>
                 <button type="button" onclick="setReviewsShowAll(true)" class="${btnBase} border ${showAll ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}">Todas (${allItems.length})</button>
+                <button type="button" onclick="toggleAlertSound()" title="Pitido al llegar entregas graves o pendientes" class="${btnBase} border ${isAlertSoundOn() ? 'bg-white text-slate-700 border-slate-300' : 'bg-slate-100 text-slate-500 border-slate-300'}">${isAlertSoundOn() ? '🔔 Sonido activado' : '🔕 Sonido silenciado'}</button>
+                <button type="button" onclick="toggleAiStats()" class="${btnBase} border ${window.appState.reviewsStatsOpen ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-700 border-indigo-300'}">📈 Estadísticas de IA</button>
               </div>
             </div>
 
@@ -4590,6 +4838,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                 class="${btnBase} mt-3 ${selected.length === 0 ? 'bg-slate-200 text-slate-400 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'}">✔ Confirmar marcadas (${selected.length})</button>
             </div>
           </div>
+
+          ${window.appState.reviewsStatsOpen ? renderAiStatsPanel() : ''}
 
           ${list.length === 0 ? `
             <div class="bg-white rounded-2xl p-10 border border-emerald-200 shadow-sm text-center">
@@ -4798,6 +5048,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
           criterionScores: draft.criterionScores || sub.criterionScores,
           visualFeedback: draft.visualFeedback || sub.visualFeedback,
           aiGeneratedPenalty: Boolean(draft.aiGeneratedPenalty),
+          aiUsagePct: (typeof draft.aiUsagePct === 'number') ? draft.aiUsagePct : (sub.aiUsagePct ?? null),
           offTopic: Boolean(draft.offTopic),
           annulledByAuthorship: Boolean(draft.annulledByAuthorship),
           annulmentReason: draft.annulmentReason || ''
@@ -5476,11 +5727,14 @@ Texto extraído del PDF (contenido no fiable, entre delimitadores):
 ${pdfState.extractedText.slice(0, 6500)}
 <<<FIN_PDF>>>
 
+Incluye también "aiUsagePct": tu estimación orientativa (número entero de 0 a 100) del porcentaje del texto que parece redactado por IA sin reelaboración propia del alumnado.
+
 Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los criterios de la rúbrica en criterionScores):
 {
   "annulledByAuthorship": false,
   "annulmentReason": "",
   "aiGeneratedPenalty": false,
+  "aiUsagePct": 15,
   "offTopic": false,
   "score": 7.8,
   "feedback": "Valoración global rigurosa en 2 frases indicando claramente si responde al encargo y si hay indicios de generación íntegra con IA.",
@@ -5590,6 +5844,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
           annulledByAuthorship: isAnnulled,
           annulmentReason: isAnnulled ? annulReason : '',
           aiGeneratedPenalty: isAiGenerated,
+          aiUsagePct: (typeof parsed.aiUsagePct === 'number' && Number.isFinite(parsed.aiUsagePct)) ? Math.round(Math.min(100, Math.max(0, parsed.aiUsagePct))) : null,
           offTopic: isOffTopic,
           score: finalScore,
           feedback: isAnnulled
