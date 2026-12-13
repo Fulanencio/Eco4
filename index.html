@@ -75,6 +75,11 @@
           <h2 class="text-xl font-bold text-slate-900 mb-1">Acceso a Terminal Corporativa</h2>
           <p class="text-sm text-slate-500 mb-6">Introduce el código secreto de tu consultora o accede como Ministerio (Profesor).</p>
 
+          <div id="classroom-closed-notice" class="hidden mb-5 p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-900 text-sm">
+            <p class="font-extrabold flex items-center gap-2"><span>🔒</span> Aula cerrada</p>
+            <p class="text-xs mt-1 leading-relaxed">La plataforma solo está disponible durante la clase, cuando el profesor abre el aula. Cuando esté abierta, esta pantalla se actualizará sola.</p>
+          </div>
+
           <form id="login-form" class="space-y-4">
             <div>
               <label class="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">Código Secreto de Acceso</label>
@@ -92,6 +97,18 @@
               </div>
             </div>
           </form>
+
+          <details class="mt-5 text-xs">
+            <summary class="cursor-pointer font-bold text-slate-500 hover:text-slate-800">🏛️ Acceso profesorado con cuenta (necesario para abrir/cerrar el aula)</summary>
+            <form class="mt-3 space-y-2.5" onsubmit="teacherAccountLogin(event)">
+              <input type="email" id="teacher-email-input" autocomplete="username" placeholder="Correo del profesor"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" required />
+              <input type="password" id="teacher-password-input" autocomplete="current-password" placeholder="Contraseña"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" required />
+              <button type="submit" id="teacher-login-btn"
+                class="w-full px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-sm transition">Entrar como profesor</button>
+            </form>
+          </details>
 
           <div class="mt-7 pt-5 border-t border-slate-100">
             <p class="text-xs font-semibold text-slate-400 flex items-center gap-2">
@@ -168,14 +185,14 @@
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, signInWithEmailAndPassword, signOut, setPersistence, browserSessionPersistence } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
     import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot, collection, deleteDoc, arrayUnion } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     if (window.pdfjsLib) {
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
 
-    const APP_BUILD_VERSION = 'v4.3 · Auditoría IA & Defensa';
+    const APP_BUILD_VERSION = 'v4.4 · Aula abierta';
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'ecoconsultora-sj-4eso-v2';
     const firebaseClientKey = ["AIza", "SyD9h6LF5c", "SEv4PubK7wmi", "bJwLoEVc5LDFs"].join("");
     const firebaseConfig = {
@@ -304,6 +321,7 @@
       isStartingDefense: false,
       marketSessionNumber: 1,
       dividendDayNumber: 1,
+      classroomOpen: null,
       marketSessions: [],
       auditLogs: [],
       auditFilterSession: 'ALL',
@@ -731,11 +749,12 @@
         app = initializeApp(firebaseConfig);
         auth = getAuth(app);
         db = getFirestore(app);
+        if (auth.authStateReady) await auth.authStateReady();
         if (initialAuthToken) await signInWithCustomToken(auth, initialAuthToken);
-        else await signInAnonymously(auth);
+        else if (!auth.currentUser) await signInAnonymously(auth);
         currentUser = auth.currentUser;
-        await seedInitialDataIfNeeded();
-        subscribeToRealtimeData();
+        // Los datos solo se cargan si el aula está abierta (o si entra el profesor con su cuenta)
+        subscribeToClassroomStatus();
       } catch (err) {
         console.warn("Modo local activo:", err.message);
         useLocalFallback = true;
@@ -769,11 +788,173 @@
       }
     }
 
+    // =========================================================================
+    // AULA ABIERTA / CERRADA (acceso solo durante la clase; lo hacen cumplir las reglas de Firestore)
+    // =========================================================================
+    let dataSubscribed = false;
+    let dataUnsubs = [];
+
+    function isTeacherAccount() {
+      return Boolean(!useLocalFallback && auth && auth.currentUser && !auth.currentUser.isAnonymous);
+    }
+
+    function isClassroomOpen() {
+      return useLocalFallback || window.appState.classroomOpen === true;
+    }
+
+    function canAccessData() {
+      return isClassroomOpen() || isTeacherAccount();
+    }
+
+    function updateClassroomUi() {
+      const closed = !isClassroomOpen();
+      const notice = document.getElementById('classroom-closed-notice');
+      if (notice) notice.classList.toggle('hidden', !closed);
+      const codeInput = document.getElementById('access-code-input');
+      const submitBtn = document.querySelector('#login-form button[type="submit"]');
+      [codeInput, submitBtn].forEach(el => {
+        if (!el) return;
+        el.disabled = closed;
+        el.classList.toggle('opacity-50', closed);
+      });
+      if (window.appState.currentRole === 'TEACHER') renderApp();
+    }
+
+    async function ensureDataSubscribed() {
+      if (dataSubscribed || useLocalFallback) return;
+      dataSubscribed = true;
+      try {
+        await seedInitialDataIfNeeded();
+        subscribeToRealtimeData();
+      } catch (err) {
+        console.error('No se pudieron cargar los datos del aula:', err);
+        dataSubscribed = false;
+        finishAuthLoading();
+        showToast('No se pudieron cargar los datos. Recarga la página.', 'error');
+      }
+    }
+
+    function teardownDataSubscriptions() {
+      dataUnsubs.forEach(unsub => { try { unsub(); } catch (e) { /* ya cerrada */ } });
+      dataUnsubs = [];
+      dataSubscribed = false;
+      // No dejar datos ni claves en memoria cuando el aula está cerrada
+      window.appState.teams = {};
+      window.appState.submissions = [];
+      window.appState.peerEvaluations = {};
+      window.appState.geminiApiKey = '';
+      window.appState.teacherSecretCode = '';
+    }
+
+    function kickToLogin(message) {
+      if (window.defenseTimerInterval) clearInterval(window.defenseTimerInterval);
+      closeModal();
+      logout();
+      if (message) showToast(message, 'warning');
+    }
+
+    async function handleClassroomChange() {
+      if (canAccessData()) {
+        await ensureDataSubscribed();
+      } else {
+        if (window.appState.currentRole) {
+          kickToLogin('🏫 El aula se ha cerrado: se ha terminado vuestra sesión hasta la próxima clase.');
+        }
+        teardownDataSubscriptions();
+        finishAuthLoading();
+      }
+      updateClassroomUi();
+    }
+
+    function subscribeToClassroomStatus() {
+      onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'classroom'), (snap) => {
+        window.appState.classroomOpen = snap.exists() && snap.data().open === true;
+        handleClassroomChange();
+      }, (err) => {
+        console.error('No se pudo leer el estado del aula:', err);
+        window.appState.classroomOpen = false;
+        handleClassroomChange();
+      });
+    }
+
+    window.toggleClassroomOpen = async function() {
+      if (useLocalFallback) {
+        showToast('Modo local sin Firebase: el control de aula no está disponible.', 'info');
+        return;
+      }
+      if (!isTeacherAccount()) {
+        showToast('Para abrir o cerrar el aula entra con tu cuenta de profesor (pantalla de acceso → "Acceso profesorado con cuenta").', 'error');
+        return;
+      }
+      const next = !(window.appState.classroomOpen === true);
+      if (!next && !confirm('¿Cerrar el aula?\n\nLos equipos conectados serán desconectados y nadie podrá entrar ni guardar cambios hasta que la vuelvas a abrir.')) return;
+      try {
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'classroom'), {
+          open: next,
+          updatedAt: Date.now()
+        });
+        await logAuditAction({
+          category: 'DOCENTE',
+          actionType: next ? 'AULA_ABIERTA' : 'AULA_CERRADA',
+          teamCode: 'MINISTERIO',
+          teamName: 'Ministerio (Profesor)',
+          summary: next ? 'Aula abierta por el profesor' : 'Aula cerrada por el profesor',
+          details: next ? 'Los equipos pueden entrar y operar.' : 'Acceso de los equipos bloqueado hasta la próxima apertura.',
+          amountDelta: 0
+        });
+        showToast(next ? '🏫 Aula abierta: los equipos ya pueden entrar.' : '🔒 Aula cerrada: acceso de los equipos bloqueado.', next ? 'success' : 'warning');
+      } catch (err) {
+        console.error(err);
+        showToast('No se pudo cambiar el estado del aula. ¿Has pegado tu UID en las reglas de Firestore?', 'error');
+      }
+    };
+
+    window.teacherAccountLogin = async function(event) {
+      event.preventDefault();
+      if (useLocalFallback || !auth) {
+        showToast('Sin conexión con Firebase: usa el código de profesor.', 'error');
+        return;
+      }
+      const email = (document.getElementById('teacher-email-input')?.value || '').trim();
+      const pass = document.getElementById('teacher-password-input')?.value || '';
+      if (!email || !pass) return;
+      const btn = document.getElementById('teacher-login-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Entrando...'; }
+      try {
+        // La sesión del profesor se borra al cerrar la pestaña (importante en ordenadores compartidos)
+        await setPersistence(auth, browserSessionPersistence);
+        await signInWithEmailAndPassword(auth, email, pass);
+        currentUser = auth.currentUser;
+        await ensureDataSubscribed();
+        window.appState.currentRole = 'TEACHER';
+        window.appState.currentTeamCode = null;
+        window.appState.activeTab = 'matrix';
+        const pw = document.getElementById('teacher-password-input');
+        if (pw) pw.value = '';
+        enterAppShell();
+      } catch (err) {
+        console.warn('Login profesor:', err.code || err.message);
+        const msg = err.code === 'auth/operation-not-allowed'
+          ? 'Activa el proveedor "Correo electrónico/contraseña" en Firebase → Authentication.'
+          : (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found')
+            ? 'Correo o contraseña incorrectos.'
+            : 'No se pudo iniciar sesión. Inténtalo de nuevo.';
+        showToast(msg, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Entrar como profesor'; }
+      }
+    };
+
     function subscribeToRealtimeData() {
+      const listen = (...args) => {
+        const unsub = onSnapshot(...args);
+        dataUnsubs.push(unsub);
+        return unsub;
+      };
       let teamsLoaded = false;
       let subsLoaded = false;
 
-      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'teams'), (snap) => {
+      listen(collection(db, 'artifacts', appId, 'public', 'data', 'teams'), (snap) => {
         const updated = {};
         snap.forEach(d => { updated[d.id] = d.data(); });
         window.appState.teams = updated;
@@ -784,7 +965,7 @@
         }
       }, (err) => console.error(err));
 
-      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'submissions'), (snap) => {
+      listen(collection(db, 'artifacts', appId, 'public', 'data', 'submissions'), (snap) => {
         const list = [];
         snap.forEach(d => list.push(d.data()));
         window.appState.submissions = list;
@@ -795,21 +976,21 @@
         }
       }, (err) => console.error(err));
 
-      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'rubrics'), (snap) => {
+      listen(collection(db, 'artifacts', appId, 'public', 'data', 'rubrics'), (snap) => {
         const rubMap = {};
         snap.forEach(d => { rubMap[d.id] = d.data().criteria; });
         window.appState.customRubrics = rubMap;
         if (window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'rubrics') renderApp();
       }, (err) => console.error(err));
 
-      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'peer_evals'), (snap) => {
+      listen(collection(db, 'artifacts', appId, 'public', 'data', 'peer_evals'), (snap) => {
         const evalMap = {};
         snap.forEach(d => { evalMap[d.id] = d.data() || {}; });
         window.appState.peerEvaluations = evalMap;
         if (window.appState.currentRole && (window.appState.activeTab === 'dividends' || window.appState.activeTab === 'teams' || (window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'auditlog'))) renderApp();
       }, (err) => console.error(err));
 
-      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'protocol_events'), (snap) => {
+      listen(collection(db, 'artifacts', appId, 'public', 'data', 'protocol_events'), (snap) => {
         const evs = [];
         snap.forEach(d => evs.push(d.data()));
         evs.sort((a, b) => b.createdAt - a.createdAt);
@@ -817,7 +998,7 @@
         updateEventBanner();
       }, (err) => console.error(err));
 
-      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'market_sessions'), (snap) => {
+      listen(collection(db, 'artifacts', appId, 'public', 'data', 'market_sessions'), (snap) => {
         const list = [];
         snap.forEach(d => list.push(d.data()));
         list.sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
@@ -825,7 +1006,7 @@
         if (window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'auditlog') renderApp();
       }, (err) => console.error(err));
 
-      onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'audit_logs'), (snap) => {
+      listen(collection(db, 'artifacts', appId, 'public', 'data', 'audit_logs'), (snap) => {
         const list = [];
         snap.forEach(d => list.push(d.data()));
         list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -833,7 +1014,7 @@
         if (window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'auditlog') renderApp();
       }, (err) => console.error(err));
 
-      onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), (snap) => {
+      listen(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), (snap) => {
         if (snap.exists()) {
           const d = snap.data() || {};
           if (d.teacherCode) window.appState.teacherSecretCode = d.teacherCode;
@@ -1170,6 +1351,11 @@
       const raw = document.getElementById('access-code-input').value.trim().toUpperCase();
       if (!raw) return;
 
+      if (!canAccessData()) {
+        showToast('🔒 El aula está cerrada. Podréis entrar cuando el profesor la abra.', 'error');
+        return;
+      }
+
       if (raw === (window.appState.teacherSecretCode || 'PROFE-SJ').toUpperCase()) {
         window.appState.currentRole = 'TEACHER';
         window.appState.currentTeamCode = null;
@@ -1205,6 +1391,18 @@
       document.getElementById('app-shell').classList.add('hidden');
       document.getElementById('login-screen').classList.remove('hidden');
       document.getElementById('access-code-input').value = '';
+
+      // Si era el profesor con cuenta: cerrar su sesión y volver a anónimo (ordenadores compartidos)
+      if (isTeacherAccount()) {
+        signOut(auth)
+          .then(() => signInAnonymously(auth))
+          .then(() => {
+            currentUser = auth.currentUser;
+            teardownDataSubscriptions();
+            return handleClassroomChange();
+          })
+          .catch(err => console.error('Error al cerrar la sesión del profesor:', err));
+      }
     };
 
     window.switchTab = function(tabId) {
@@ -1232,7 +1430,17 @@
         codeEl.textContent = aiConnected ? 'IA ACTIVA ✓' : 'SIN CLAVE IA';
         codeEl.className = `hidden sm:inline-block px-2 py-0.5 text-[11px] font-mono-num rounded-md border ${aiConnected ? 'bg-slate-800 text-emerald-400 border-slate-700' : 'bg-amber-900/60 text-amber-300 border-amber-500/40'}`;
         subEl.innerHTML = `Panel Docente · Cultura Científica 4º ESO <span class="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-mono-num text-[10px] border border-slate-700/80">${APP_BUILD_VERSION}</span>`;
+        const classOpen = isClassroomOpen();
+        const classBtn = useLocalFallback ? '' : `
+          <button type="button" onclick="toggleClassroomOpen()"
+            title="${isTeacherAccount() ? 'Abrir o cerrar el acceso de los equipos a la plataforma' : 'Para abrir o cerrar el aula entra con tu cuenta de profesor'}"
+            class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition border ${classOpen
+              ? 'bg-sky-600/20 hover:bg-sky-600/30 text-sky-200 border-sky-400/40'
+              : 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400'} ${isTeacherAccount() ? '' : 'opacity-70'}">
+            ${classOpen ? '🏫 Aula abierta · Cerrar' : '🔒 Aula cerrada · Abrir'}${isTeacherAccount() ? '' : ' ⚠️'}
+          </button>`;
         finBar.innerHTML = `
+          ${classBtn}
           <button type="button" onclick="toggleMarketClosed()"
             class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition border ${window.appState.marketClosed
               ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400'
