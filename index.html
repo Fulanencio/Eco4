@@ -1178,7 +1178,7 @@
     function getTeamBestSubmissions(teamCode) {
       const best = {};
       window.appState.submissions
-        .filter(s => s.teamCode === teamCode)
+        .filter(s => s.teamCode === teamCode && s.status !== 'PENDING')
         .forEach(s => {
           if (!best[s.taskId] || s.score > best[s.taskId].score) best[s.taskId] = s;
         });
@@ -1194,7 +1194,7 @@
     function getTaskLeaderboard() {
       const leaders = {};
       window.appState.submissions.forEach(s => {
-        if (s.score >= 5 && (!leaders[s.taskId] || s.score > leaders[s.taskId].score)) leaders[s.taskId] = s;
+        if (s.status !== 'PENDING' && s.score >= 5 && (!leaders[s.taskId] || s.score > leaders[s.taskId].score)) leaders[s.taskId] = s;
       });
       return leaders;
     }
@@ -1452,8 +1452,10 @@
           </button>
         `;
 
+        const reviewCount = getPendingReviewItems().length;
         const teacherTabs = [
           { id: 'matrix', label: '📊 Matriz Estándares (Excel)' },
+          { id: 'reviews', label: `🧾 Revisiones${reviewCount > 0 ? ` (${reviewCount})` : ''}` },
           { id: 'ranking', label: '🏆 Bolsa y Ranking' },
           { id: 'podium', label: '🎖️ Podio Ceremonial' },
           { id: 'rubrics', label: '📐 Rúbricas (Privado)' },
@@ -1473,6 +1475,7 @@
         else if (window.appState.activeTab === 'ranking') mainEl.innerHTML = renderRankingView();
         else if (window.appState.activeTab === 'podium') mainEl.innerHTML = renderCeremonialPodiumView();
         else if (window.appState.activeTab === 'rubrics') mainEl.innerHTML = renderTeacherRubricsView();
+        else if (window.appState.activeTab === 'reviews') mainEl.innerHTML = renderTeacherReviewsView();
         else if (window.appState.activeTab === 'audits') mainEl.innerHTML = renderTeacherAuditsView();
         else if (window.appState.activeTab === 'logos') mainEl.innerHTML = renderTeacherLogosView();
         else if (window.appState.activeTab === 'teams') mainEl.innerHTML = renderTeacherTeamsView();
@@ -2221,6 +2224,87 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       const rubric = getTaskRubric(task.id);
       const evalResult = await callGeminiStructuredEval(task, rubric, pdfState, defensePayload);
 
+      // La IA no estaba disponible: la entrega queda PENDIENTE de corrección del profesor (sin nota y sin facturación)
+      if (evalResult.pendingReview) {
+        const pendTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const pendBalance = team.balance - task.invest;
+        const pendLedger = [
+          { date: pendTime, desc: `Inversión Licitación ${task.id} (pendiente de corrección)`, amount: -task.invest, type: 'OUT' },
+          ...(team.ledger || [])
+        ];
+        await saveTeamUpdate(team.code, { balance: pendBalance, ledger: pendLedger });
+
+        const pendSub = {
+          id: `sub-${Date.now()}`,
+          status: 'PENDING',
+          taskId: task.id,
+          teamCode: team.code,
+          teamName: team.name,
+          defenderName,
+          defenders: [def1, def2],
+          defensePayload,
+          defenseDetails: evalResult.defenseDetails || [],
+          defenseBonusPct: 0,
+          defenseMoneyDelta: 0,
+          score: 0,
+          invest: task.invest,
+          earned: 0,
+          bonus: 0,
+          rateUsed: effRate,
+          annulledByAuthorship: false,
+          annulmentReason: '',
+          aiGeneratedPenalty: false,
+          offTopic: false,
+          plagiarismRisk: maxPlagiarism,
+          plagiarismSource: copiedFromTeam,
+          suggestedScore: evalResult.suggestedScore,
+          suggestedFeedback: evalResult.suggestedFeedback || '',
+          aiError: evalResult.aiError || '',
+          visualFeedback: '',
+          aiQueries: queriesCount,
+          pdfName: pdfState.fileName,
+          numPages: pdfState.numPages,
+          coverThumb: pdfState.coverThumb || '',
+          slidePages: (pdfState.slideViewerUrls || []).reduce((acc, url) => {
+            const currentBytes = acc.reduce((sum, u) => sum + u.length, 0);
+            if (currentBytes + url.length < 750000) acc.push(url);
+            return acc;
+          }, []),
+          content: pdfState.extractedText,
+          strengths: [],
+          weaknesses: [],
+          criterionScores: [],
+          feedback: 'Entrega recibida. La corrección automática no estaba disponible y el profesor la calificará personalmente.',
+          timestamp: pendTime
+        };
+        await saveNewSubmission(pendSub);
+        await logAuditAction({
+          category: 'ENTREGA',
+          actionType: 'ENTREGA_PENDIENTE',
+          teamCode: team.code,
+          teamName: team.name,
+          taskId: task.id,
+          summary: `Entrega ${task.id} (${pdfState.fileName}) · Pendiente de corrección del profesor`,
+          details: `IA no disponible (${pendSub.aiError || 'sin detalle'}). Inversión: -${formatCurrency(task.invest)}; sin facturación hasta que el profesor califique.`,
+          amountDelta: -task.invest,
+          balanceAfter: pendBalance
+        });
+        delete window.appState.uploadedPdfState[wsKey];
+        window.appState.pendingDefenseSession = null;
+        window.appState.activeTaskWorkspace = null;
+        showModal(`
+          <div class="p-6 sm:p-8 text-center space-y-3">
+            <span class="text-4xl block">⏳</span>
+            <h3 class="text-lg font-extrabold text-slate-900">Entrega recibida · Pendiente de corrección</h3>
+            <p class="text-xs text-slate-600 leading-relaxed">La corrección automática no está disponible ahora mismo. Vuestro trabajo (${escapeHtml(pdfState.fileName)}) y la defensa de <strong>${escapeHtml(defenderName)}</strong> quedan guardados y el profesor los calificará personalmente. La facturación se abonará entonces; la inversión de ${formatCurrency(task.invest)} ya está descontada.</p>
+            <div class="flex justify-center pt-2">
+              <button onclick="closeModal(); renderApp();" class="px-6 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">Entendido</button>
+            </div>
+          </div>
+        `);
+        return;
+      }
+
       const isAnnulled = Boolean(evalResult.annulledByAuthorship);
       const rawScore = (evalResult.score !== undefined && evalResult.score !== null && !Number.isNaN(Number(evalResult.score)))
         ? Number(evalResult.score)
@@ -2266,6 +2350,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         defenderName,
         defenders: [def1, def2],
         defenseDetails,
+        rateUsed: effRate,
         defenseBonusPct,
         defenseMoneyDelta,
         score,
@@ -2444,7 +2529,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                   <div class="flex items-center justify-between mb-1">
                     <span class="font-mono-num text-xs font-extrabold ${isSel ? 'text-emerald-400' : 'text-slate-500'}">Encargo ${s.taskId}</span>
                     <span class="font-mono-num text-xs font-extrabold px-2 py-0.5 rounded ${s.score >= 5 ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}">
-                      ${s.score.toFixed(1)} / 10
+                      ${s.status === 'PENDING' ? '⏳ Pendiente' : `${s.score.toFixed(1)} / 10`}
                     </span>
                   </div>
                   <p class="text-xs font-bold truncate">${tInfo.title}</p>
@@ -2462,8 +2547,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                 <p class="text-xs text-slate-500 mt-1">Archivo: <strong>${activeSub.pdfName}</strong> (${activeSub.numPages} diap.) · Defendieron: <strong>${activeSub.defenderName || 'Equipo'}</strong></p>
               </div>
               <div class="text-right">
-                <span class="block text-[11px] text-slate-400 uppercase font-bold">${activeSub.annulledByAuthorship ? 'Anulado' : 'Calificación'}</span>
-                <span class="font-mono-num text-3xl font-extrabold ${activeSub.score >= 5 ? 'text-emerald-600' : 'text-rose-600'}">${activeSub.score.toFixed(1)}</span>
+                <span class="block text-[11px] text-slate-400 uppercase font-bold">${activeSub.status === 'PENDING' ? 'Pendiente' : activeSub.annulledByAuthorship ? 'Anulado' : 'Calificación'}</span>
+                <span class="font-mono-num text-3xl font-extrabold ${activeSub.status === 'PENDING' ? 'text-amber-500' : activeSub.score >= 5 ? 'text-emerald-600' : 'text-rose-600'}">${activeSub.status === 'PENDING' ? '⏳' : activeSub.score.toFixed(1)}</span>
               </div>
             </div>
 
@@ -2473,6 +2558,15 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                 <p>${activeSub.annulmentReason || 'Falta la diapositiva final obligatoria de "Anexo de Autoría y Uso de IA" (Diario de Prompts) o se detectó uso encubierto de IA.'}</p>
               </div>
             ` : ''}
+
+            ${activeSub.status === 'PENDING' ? `
+              <div class="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-xs text-amber-950">
+                <div class="font-extrabold">⏳ Pendiente de corrección del profesor</div>
+                <p class="mt-1">La corrección automática no estaba disponible. Vuestra defensa y el ajuste económico que veis abajo son provisionales hasta que el profesor califique el trabajo.</p>
+              </div>
+            ` : (activeSub.reviewedAt ? `
+              <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 font-semibold">✔ Calificación revisada y confirmada por el profesor.</div>
+            ` : '')}
 
             <!-- REVISIÓN DETALLADA DE LA DEFENSA ORAL -->
             <div class="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5 text-xs">
@@ -3775,7 +3869,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                     </div>
                     <div class="flex items-center gap-2">
                       <span class="font-mono-num text-xs font-bold px-2.5 py-1 rounded ${s.score >= 5 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
-                        Nota: ${s.score.toFixed(1)}
+                        ${s.status === 'PENDING' ? '⏳ Pendiente de corrección' : `Nota: ${s.score.toFixed(1)}`}
                       </span>
                       <button type="button" onclick="openPdfPresentationViewer('${s.id}')" class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition">
                         🖼️ Ver Presentación (${s.numPages || (s.slidePages || []).length || 1} diap.)
@@ -4066,6 +4160,338 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
         score: newScore
       });
       showToast('Calificación y balance actualizados.', 'success');
+      renderApp();
+    };
+
+    // =========================================================================
+    // PANEL DE REVISIONES DEL PROFESOR (entregas pendientes y con alertas)
+    // =========================================================================
+    const DEFENSE_PCT = { CORRECTA: 5, NORMAL: 0, INCORRECTA: -5 };
+
+    function computeReviewFlags(sub) {
+      const flags = [];
+      const isPending = sub.status === 'PENDING';
+      if (isPending) flags.push({ label: 'Sin calificar: la IA no estaba disponible', tone: 'rose' });
+      if (sub.annulledByAuthorship) flags.push({ label: 'Anulada: falta el Anexo de Autoría y Uso de IA', tone: 'rose' });
+      if (sub.aiGeneratedPenalty) flags.push({ label: 'Posible texto generado con IA', tone: 'amber' });
+      if (sub.offTopic) flags.push({ label: 'Posible trabajo fuera de tema', tone: 'amber' });
+      if (Number(sub.plagiarismRisk) >= 65) flags.push({ label: `Similitud ${sub.plagiarismRisk}% con ${sub.plagiarismSource || 'otro equipo'}`, tone: 'amber' });
+      if (!isPending && !sub.annulledByAuthorship) {
+        if (Number(sub.score) >= 9.5) flags.push({ label: 'Nota muy alta', tone: 'sky' });
+        else if (Number(sub.score) <= 2) flags.push({ label: 'Nota muy baja', tone: 'amber' });
+      }
+      if (!isPending && (sub.defenseDetails || []).some(d => d.rating === 'INCORRECTA')) {
+        flags.push({ label: 'Defensa penalizada (-5%) sin confirmar', tone: 'amber' });
+      }
+      return flags;
+    }
+
+    function needsReview(sub) {
+      if (sub.status === 'PENDING') return true;
+      if (sub.reviewedAt) return false;
+      return computeReviewFlags(sub).length > 0;
+    }
+
+    function getPendingReviewItems() {
+      const subs = window.appState.submissions || [];
+      return subs
+        .map((s, i) => ({ s, i }))
+        .filter(x => needsReview(x.s))
+        .sort((a, b) => ((b.s.status === 'PENDING') - (a.s.status === 'PENDING')) || (b.i - a.i))
+        .map(x => x.s);
+    }
+
+    function getSubRate(sub) {
+      if (Number(sub.rateUsed) > 0) return Number(sub.rateUsed);
+      const task = window.TASKS_CATALOG.find(t => t.id === sub.taskId) || { rate: 400 };
+      const defMult = 1 + ((sub.defenseBonusPct || 0) / 100);
+      return (sub.score > 0 && defMult > 0) ? (sub.earned / (sub.score * defMult)) : getEffectiveTaskRate(task);
+    }
+
+    window.setReviewsShowAll = function(flag) {
+      window.appState.reviewsShowAll = Boolean(flag);
+      renderApp();
+    };
+
+    function flagChipHtml(f) {
+      const cls = f.tone === 'rose' ? 'bg-rose-100 text-rose-800 border-rose-200'
+        : f.tone === 'sky' ? 'bg-sky-100 text-sky-800 border-sky-200'
+        : 'bg-amber-100 text-amber-900 border-amber-200';
+      return `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border ${cls}">${escapeHtml(f.label)}</span>`;
+    }
+
+    function renderTeacherReviewsView() {
+      const showAll = window.appState.reviewsShowAll === true;
+      const pendingItems = getPendingReviewItems();
+      const allItems = [...(window.appState.submissions || [])].reverse();
+      const list = showAll ? allItems : pendingItems;
+      const pendingAiCount = pendingItems.filter(s => s.status === 'PENDING').length;
+
+      return `
+        <div class="space-y-5">
+          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3">
+            <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+              <div class="min-w-0">
+                <h1 class="text-xl font-bold text-slate-900">🧾 Panel de Revisiones</h1>
+                <p class="text-xs sm:text-sm text-slate-500 mt-1">Entregas que necesitan tu ojo: sin calificar (la IA falló), alertas de IA, plagio o fuera de tema, notas extremas, anulaciones y defensas penalizadas. Al revisar una entrega puedes cambiar la nota y confirmar o ajustar la valoración de la defensa; el saldo del equipo se recalcula solo.</p>
+              </div>
+              <div class="grid grid-cols-2 gap-2 shrink-0">
+                <button type="button" onclick="setReviewsShowAll(false)" class="inline-flex items-center justify-center h-10 px-3 rounded-xl text-xs font-bold whitespace-nowrap border ${!showAll ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}">Por revisar (${pendingItems.length})</button>
+                <button type="button" onclick="setReviewsShowAll(true)" class="inline-flex items-center justify-center h-10 px-3 rounded-xl text-xs font-bold whitespace-nowrap border ${showAll ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}">Todas las entregas (${allItems.length})</button>
+              </div>
+            </div>
+            ${pendingAiCount > 0 ? `<div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900"><strong>${pendingAiCount}</strong> entrega(s) esperan tu calificación: no suman nota ni facturación hasta que las califiques.</div>` : ''}
+          </div>
+
+          ${list.length === 0 ? `
+            <div class="bg-white rounded-2xl p-10 border border-emerald-200 shadow-sm text-center">
+              <span class="text-4xl block mb-2">✅</span>
+              <p class="text-sm font-bold text-slate-900">Todo revisado</p>
+              <p class="text-xs text-slate-500 mt-1">No hay entregas con alertas ni pendientes de calificar.</p>
+            </div>
+          ` : `
+            <div class="grid grid-cols-1 gap-3">
+              ${list.map(s => {
+                const task = window.TASKS_CATALOG.find(t => t.id === s.taskId) || { title: s.taskId };
+                const flags = computeReviewFlags(s);
+                const isPending = s.status === 'PENDING';
+                const defTxt = (s.defenseDetails || []).map(d => `${escapeHtml(d.student)}: ${escapeHtml(d.rating)}`).join(' · ');
+                return `
+                  <div class="bg-white rounded-2xl p-4 border ${isPending ? 'border-amber-300' : 'border-slate-200'} shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div class="min-w-0 space-y-1.5">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="font-mono-num text-xs font-extrabold px-2 py-0.5 rounded bg-slate-900 text-emerald-400">${escapeHtml(s.taskId)}</span>
+                        <span class="text-sm font-extrabold text-slate-900">${escapeHtml(s.teamName)}</span>
+                        <span class="text-xs text-slate-500 truncate">${escapeHtml(task.title)}</span>
+                        <span class="font-mono-num text-[11px] text-slate-400">${escapeHtml(s.timestamp || '')}</span>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        ${flags.length ? flags.map(flagChipHtml).join('') : '<span class="text-[11px] text-slate-400">Sin alertas</span>'}
+                        ${s.reviewedAt ? '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border bg-emerald-50 text-emerald-800 border-emerald-200">✔ Revisada</span>' : ''}
+                      </div>
+                      ${defTxt ? `<p class="text-[11px] text-slate-500 truncate">🎙️ ${defTxt}</p>` : ''}
+                    </div>
+                    <div class="flex items-center gap-3 shrink-0">
+                      <span class="font-mono-num text-xl font-extrabold ${isPending ? 'text-amber-500' : Number(s.score) >= 5 ? 'text-emerald-600' : 'text-rose-600'}">${isPending ? '⏳' : Number(s.score).toFixed(1)}</span>
+                      <button type="button" onclick="openReviewModal('${s.id}')" class="inline-flex items-center justify-center h-10 px-4 rounded-xl text-xs font-bold whitespace-nowrap ${isPending ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-indigo-600 hover:bg-indigo-700 text-white'}">${isPending ? 'Calificar' : 'Revisar'}</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    window.openReviewModal = function(subId) {
+      const sub = window.appState.submissions.find(s => s.id === subId);
+      if (!sub) return;
+      window.appState.reviewDraft = { subId, eval: null };
+      const task = window.TASKS_CATALOG.find(t => t.id === sub.taskId) || { title: sub.taskId };
+      const isPending = sub.status === 'PENDING';
+      const flags = computeReviewFlags(sub);
+      const defs = Array.isArray(sub.defenseDetails) ? sub.defenseDetails : [];
+      const canRetry = isPending && sub.defensePayload;
+
+      showModal(`
+        <div class="p-6 sm:p-8 overflow-y-auto space-y-4">
+          <div>
+            <span class="font-mono-num text-xs font-extrabold px-2.5 py-0.5 rounded bg-slate-900 text-emerald-400">${escapeHtml(sub.taskId)}</span>
+            <h3 class="text-lg font-extrabold text-slate-900 mt-1">${isPending ? 'Calificar' : 'Revisar'} entrega de ${escapeHtml(sub.teamName)}</h3>
+            <p class="text-xs text-slate-500">${escapeHtml(task.title)} · Archivo: ${escapeHtml(sub.pdfName || 'PDF')} (${escapeHtml(sub.numPages || '?')} diap.)</p>
+            <p class="text-[11px] text-slate-400 mt-0.5">Para ver las diapositivas usa la pestaña "PDFs Entregados".</p>
+          </div>
+
+          ${flags.length ? `<div class="flex flex-wrap gap-1.5">${flags.map(flagChipHtml).join('')}</div>` : ''}
+
+          ${isPending ? `
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              Error de la IA: <em>${escapeHtml(sub.aiError || 'sin detalle')}</em>.
+              ${sub.suggestedScore !== undefined && sub.suggestedScore !== null ? `Pista orientativa por palabras clave (no es una corrección): <strong>${Number(sub.suggestedScore).toFixed(1)}</strong>.` : ''}
+              ${canRetry ? `<div class="mt-2"><button type="button" id="review-retry-btn" onclick="retryReviewWithAi('${sub.id}')" class="inline-flex items-center justify-center h-9 px-3.5 rounded-xl bg-slate-900 text-white text-xs font-bold">🤖 Reintentar con IA (rellena una propuesta)</button></div>` : ''}
+            </div>
+          ` : ''}
+
+          ${sub.feedback && !isPending ? `<p class="text-xs text-slate-700 bg-slate-100 p-3 rounded-xl leading-relaxed"><strong>Dictamen IA:</strong> ${escapeHtml(sub.feedback)}</p>` : ''}
+
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Calificación (0.0 a 10.0)</label>
+            <input type="number" id="review-score" step="0.1" min="0" max="10" ${isPending ? 'placeholder="Escribe la nota"' : `value="${Number(sub.score).toFixed(1)}"`}
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono-num text-sm font-bold" />
+          </div>
+
+          ${defs.length ? `
+            <div class="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+              <h4 class="text-xs font-extrabold text-amber-950">🎙️ Defensa oral · confirma o ajusta cada valoración</h4>
+              ${defs.map((d, i) => `
+                <div class="p-3 rounded-xl bg-white border border-amber-100 space-y-1.5 text-xs">
+                  <div class="font-bold text-slate-900">👤 ${escapeHtml(d.student)}</div>
+                  ${d.question ? `<p class="text-[11px] text-slate-500"><strong>Pregunta:</strong> ${escapeHtml(d.question)}</p>` : ''}
+                  <p class="text-[11px] text-slate-700"><strong>Respuesta:</strong> ${d.answer ? `«${escapeHtml(d.answer)}»` : '<em class="text-rose-600">Sin respuesta</em>'}</p>
+                  ${d.comment ? `<p class="text-[11px] text-indigo-800 bg-indigo-50/70 px-2 py-1 rounded-lg">${escapeHtml(d.comment)}</p>` : ''}
+                  <select id="review-def-${i}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold">
+                    <option value="CORRECTA" ${d.rating === 'CORRECTA' ? 'selected' : ''}>CORRECTA (+5%)</option>
+                    <option value="NORMAL" ${d.rating === 'NORMAL' ? 'selected' : ''}>NORMAL (0%)</option>
+                    <option value="INCORRECTA" ${d.rating === 'INCORRECTA' ? 'selected' : ''}>INCORRECTA (-5%)</option>
+                  </select>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Observación para el equipo</label>
+            <textarea id="review-feedback" rows="3" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs">${escapeHtml(isPending ? (sub.suggestedFeedback || '') : (sub.feedback || ''))}</textarea>
+          </div>
+
+          <div class="flex flex-wrap justify-end gap-3 pt-1">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700">Cancelar</button>
+            <button type="button" onclick="applyReview('${sub.id}')" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
+              ${isPending ? 'Guardar nota y abonar' : 'Confirmar revisión'}
+            </button>
+          </div>
+        </div>
+      `);
+    };
+
+    window.retryReviewWithAi = async function(subId) {
+      const sub = window.appState.submissions.find(s => s.id === subId);
+      if (!sub || !sub.defensePayload) return;
+      const btn = document.getElementById('review-retry-btn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Consultando a la IA...'; }
+      const task = window.TASKS_CATALOG.find(t => t.id === sub.taskId);
+      const pdfState = {
+        fileName: sub.pdfName,
+        numPages: sub.numPages,
+        extractedText: sub.content || '',
+        slideImages: (sub.slidePages || []).slice(0, 2).map(u => u.split(',')[1]).filter(Boolean),
+        slideViewerUrls: sub.slidePages || []
+      };
+      let result;
+      try {
+        result = await callGeminiStructuredEval(task, getTaskRubric(task.id), pdfState, sub.defensePayload);
+      } catch (err) {
+        result = { pendingReview: true, aiError: err.message };
+      }
+      if (!result || result.pendingReview) {
+        showToast(`La IA sigue sin responder${result && result.aiError ? `: ${result.aiError}` : ''}.`, 'error');
+        if (btn) { btn.disabled = false; btn.textContent = '🤖 Reintentar con IA (rellena una propuesta)'; }
+        return;
+      }
+      window.appState.reviewDraft = { subId, eval: result };
+      const scoreEl = document.getElementById('review-score');
+      if (scoreEl) scoreEl.value = Number(result.score).toFixed(1);
+      const fbEl = document.getElementById('review-feedback');
+      if (fbEl) fbEl.value = result.feedback || '';
+      (result.defenseDetails || []).forEach((d, i) => {
+        const sel = document.getElementById(`review-def-${i}`);
+        if (sel && DEFENSE_PCT[d.rating] !== undefined) sel.value = d.rating;
+      });
+      if (btn) { btn.disabled = false; btn.textContent = '🤖 Propuesta cargada · reintentar de nuevo'; }
+      showToast('Propuesta de la IA cargada: revísala y confirma.', 'success');
+    };
+
+    window.applyReview = async function(subId) {
+      const idx = window.appState.submissions.findIndex(s => s.id === subId);
+      if (idx === -1) return;
+      const sub = window.appState.submissions[idx];
+      const isPending = sub.status === 'PENDING';
+      const draft = (window.appState.reviewDraft && window.appState.reviewDraft.subId === subId) ? window.appState.reviewDraft.eval : null;
+
+      const rawScore = parseFloat(document.getElementById('review-score')?.value);
+      if (Number.isNaN(rawScore)) {
+        showToast('Escribe una calificación entre 0 y 10.', 'error');
+        return;
+      }
+      const newScore = Math.min(10, Math.max(0, Math.round(rawScore * 10) / 10));
+      const newFeedback = (document.getElementById('review-feedback')?.value || '').trim();
+
+      const oldDefs = Array.isArray(sub.defenseDetails) ? sub.defenseDetails : [];
+      const newDefs = oldDefs.map((d, i) => {
+        const sel = document.getElementById(`review-def-${i}`);
+        const rating = sel && DEFENSE_PCT[sel.value] !== undefined ? sel.value : d.rating;
+        return { ...d, rating, pctChange: DEFENSE_PCT[rating] ?? 0, confirmedByTeacher: true };
+      });
+      const newDefPct = newDefs.reduce((acc, d) => acc + (Number(d.pctChange) || 0), 0);
+
+      const rate = getSubRate(sub);
+      const baseEarned = Math.round(newScore * rate);
+      const newDefMoney = Math.round(baseEarned * (newDefPct / 100));
+      const newEarned = Math.max(0, baseEarned + newDefMoney);
+
+      let newBonus = Number(sub.bonus) || 0;
+      if (isPending) {
+        const prevLeader = getTaskLeaderboard()[sub.taskId];
+        newBonus = (!sub.annulledByAuthorship && prevLeader && prevLeader.teamCode !== sub.teamCode && newScore > prevLeader.score && newScore >= 5) ? 1500 : 0;
+      }
+
+      const diffEarned = newEarned - (Number(sub.earned) || 0);
+      const diffBonus = newBonus - (Number(sub.bonus) || 0);
+      const diff = diffEarned + diffBonus;
+
+      const rubric = getTaskRubric(sub.taskId);
+      const updatedSub = {
+        ...sub,
+        ...(draft ? {
+          strengths: draft.strengths || sub.strengths,
+          weaknesses: draft.weaknesses || sub.weaknesses,
+          criterionScores: draft.criterionScores || sub.criterionScores,
+          visualFeedback: draft.visualFeedback || sub.visualFeedback,
+          aiGeneratedPenalty: Boolean(draft.aiGeneratedPenalty),
+          offTopic: Boolean(draft.offTopic),
+          annulledByAuthorship: Boolean(draft.annulledByAuthorship),
+          annulmentReason: draft.annulmentReason || ''
+        } : {}),
+        status: 'REVIEWED',
+        reviewedAt: Date.now(),
+        score: newScore,
+        earned: newEarned,
+        bonus: newBonus,
+        defenseDetails: newDefs,
+        defenseBonusPct: newDefPct,
+        defenseMoneyDelta: newDefMoney,
+        feedback: newFeedback || sub.feedback || ''
+      };
+      if (!Array.isArray(updatedSub.criterionScores) || updatedSub.criterionScores.length === 0) {
+        updatedSub.criterionScores = rubric.map(r => ({ name: r.name, weight: r.weight, score: newScore }));
+      }
+      window.appState.submissions[idx] = updatedSub;
+      if (!useLocalFallback && currentUser) {
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', sub.id), updatedSub);
+      }
+
+      const team = window.appState.teams[sub.teamCode];
+      let balanceAfter = team ? team.balance : undefined;
+      if (team && diff !== 0) {
+        const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const entries = isPending
+          ? [
+              ...(newBonus > 0 ? [{ date: nowTime, desc: `Prima Reto Superado (${sub.taskId})`, amount: newBonus, type: 'IN' }] : []),
+              ...(newEarned > 0 ? [{ date: nowTime, desc: `Facturación Encargo ${sub.taskId} (Nota ${newScore.toFixed(1)} · revisión docente)`, amount: newEarned, type: 'IN' }] : [])
+            ]
+          : [{ date: nowTime, desc: `Revisión docente ${sub.taskId} (Nota ${newScore.toFixed(1)})`, amount: diff, type: diff > 0 ? 'IN' : 'OUT' }];
+        balanceAfter = team.balance + diff;
+        await saveTeamUpdate(team.code, { balance: balanceAfter, ledger: [...entries, ...(team.ledger || [])] });
+      }
+
+      closeModal();
+      window.appState.reviewDraft = null;
+      await logAuditAction({
+        category: 'DOCENTE',
+        actionType: isPending ? 'CALIFICACION_PENDIENTE' : 'REVISION_DOCENTE',
+        teamCode: sub.teamCode,
+        teamName: sub.teamName,
+        taskId: sub.taskId,
+        summary: isPending
+          ? `Calificación docente de entrega pendiente ${sub.taskId}: ${newScore.toFixed(1)}`
+          : `Revisión docente ${sub.taskId}: ${Number(sub.score).toFixed(1)} → ${newScore.toFixed(1)} (defensa ${newDefPct >= 0 ? '+' : ''}${newDefPct}%)`,
+        details: newFeedback ? `Observación docente: ${newFeedback}` : 'Revisión confirmada desde el Panel de Revisiones.',
+        amountDelta: diff,
+        balanceAfter,
+        score: newScore
+      });
+      showToast(isPending ? `Entrega calificada (${newScore.toFixed(1)}) y facturación abonada.` : 'Revisión guardada y saldo actualizado.', 'success');
       renderApp();
     };
 
@@ -4827,6 +5253,8 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
           criterionScores: critScores
         };
       } catch (err) {
+        // La IA no ha podido corregir: NO se puntúa ni se paga. La heurística local solo sirve de pista orientativa.
+        const heuristic = (() => {
         if (!hasLastSlideTitle || !hasLastSlideContent) {
           const reason = 'No se ha encontrado la última diapositiva obligatoria titulada "Anexo de Autoría y Uso de IA" con la declaración de autoría o el diario de prompts.';
           return {
@@ -4902,6 +5330,15 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
           weaknesses: ['Conecta la clave API de Gemini en el panel docente para activar la revisión semántica completa con visión.'],
           defenseDetails: normalizeDefenseEval(null),
           criterionScores: rubric.map(r => ({ name: r.name, weight: r.weight, score: baseScore }))
+        };
+        })();
+
+        return {
+          pendingReview: true,
+          aiError: (err && err.message) ? String(err.message).slice(0, 200) : 'IA no disponible',
+          suggestedScore: heuristic.score,
+          suggestedFeedback: heuristic.feedback,
+          defenseDetails: normalizeDefenseEval(null)
         };
       }
     }
