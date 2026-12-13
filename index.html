@@ -137,7 +137,7 @@
         <div id="header-finance-bar" class="flex items-center gap-2 sm:gap-4"></div>
       </div>
       <div class="bg-slate-800/70 border-t border-slate-800 overflow-x-auto">
-        <nav id="main-nav" class="max-w-7xl mx-auto px-4 sm:px-6 flex gap-1 sm:gap-2 py-1.5 text-xs sm:text-sm font-medium"></nav>
+        <nav id="main-nav" class="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap gap-1 sm:gap-2 py-1.5 text-xs sm:text-sm font-medium"></nav>
       </div>
     </header>
 
@@ -186,7 +186,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInAnonymously, signInWithCustomToken, signInWithEmailAndPassword, signOut, setPersistence, browserSessionPersistence } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot, collection, deleteDoc, arrayUnion } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot, collection, deleteDoc, arrayUnion, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     if (window.pdfjsLib) {
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -969,6 +969,11 @@
         const list = [];
         snap.forEach(d => list.push(d.data()));
         window.appState.submissions = list;
+        if (subsLoaded && window.appState.currentRole === 'TEACHER') {
+          snap.docChanges().forEach(ch => {
+            if (ch.type === 'added' && !snap.metadata.hasPendingWrites) notifyTeacherNewSubmission(ch.doc.data());
+          });
+        }
         subsLoaded = true;
         if (teamsLoaded && subsLoaded) {
           finishAuthLoading();
@@ -980,7 +985,7 @@
         const rubMap = {};
         snap.forEach(d => { rubMap[d.id] = d.data().criteria; });
         window.appState.customRubrics = rubMap;
-        if (window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'rubrics') renderApp();
+        if (window.appState.currentRole === 'TEACHER' && (window.appState.activeTab === 'rubrics' || (window.appState.activeTab === 'extras' && window.appState.extrasSection === 'rubrics'))) renderApp();
       }, (err) => console.error(err));
 
       listen(collection(db, 'artifacts', appId, 'public', 'data', 'peer_evals'), (snap) => {
@@ -1385,6 +1390,7 @@
     }
 
     window.logout = function() {
+      document.title = BASE_TITLE;
       window.appState.currentRole = null;
       window.appState.currentTeamCode = null;
       window.appState.activeTaskWorkspace = null;
@@ -1405,7 +1411,41 @@
       }
     };
 
+    // Podio, Rúbricas y Logotipos del profesor viven ahora dentro de una sola pestaña ("extras")
+    const TEACHER_EXTRA_SECTIONS = [
+      { id: 'podium', label: '🎖️ Podio Ceremonial' },
+      { id: 'rubrics', label: '📐 Rúbricas (Privado)' },
+      { id: 'logos', label: '🎨 Concurso Logotipos' }
+    ];
+
+    window.setExtrasSection = function(sectionId) {
+      window.appState.extrasSection = sectionId;
+      renderApp();
+    };
+
+    function renderTeacherExtrasView() {
+      const current = TEACHER_EXTRA_SECTIONS.some(x => x.id === window.appState.extrasSection) ? window.appState.extrasSection : 'podium';
+      const body = current === 'rubrics' ? renderTeacherRubricsView()
+        : current === 'logos' ? renderTeacherLogosView()
+        : renderCeremonialPodiumView();
+      return `
+        <div class="space-y-5">
+          <div class="inline-flex flex-wrap gap-1 p-1 rounded-2xl bg-white border border-slate-200 shadow-sm">
+            ${TEACHER_EXTRA_SECTIONS.map(x => `
+              <button type="button" onclick="setExtrasSection('${x.id}')"
+                class="px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${current === x.id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}">${x.label}</button>
+            `).join('')}
+          </div>
+          ${body}
+        </div>
+      `;
+    }
+
     window.switchTab = function(tabId) {
+      if (window.appState.currentRole === 'TEACHER' && TEACHER_EXTRA_SECTIONS.some(x => x.id === tabId)) {
+        window.appState.extrasSection = tabId;
+        tabId = 'extras';
+      }
       window.appState.activeTab = tabId;
       window.appState.activeTaskWorkspace = null;
       renderApp();
@@ -1439,8 +1479,20 @@
               : 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400'} ${isTeacherAccount() ? '' : 'opacity-70'}">
             ${classOpen ? '🏫 Aula abierta · Cerrar' : '🔒 Aula cerrada · Abrir'}${isTeacherAccount() ? '' : ' ⚠️'}
           </button>`;
+        const aiSt = window.appState.aiStatus || { state: 'unknown' };
+        const aiBtn = useLocalFallback ? '' : `
+          <button type="button" onclick="testGeminiConnection()"
+            title="${aiSt.state === 'ok' ? 'La IA respondió correctamente. Pulsa para volver a probar.' : aiSt.state === 'error' ? ('Error de la IA: ' + (aiSt.msg || '') + ' · Pulsa para volver a probar.') : 'Pulsa para comprobar que la IA responde.'}"
+            class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition border ${aiSt.state === 'ok'
+              ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-200 border-emerald-400/40'
+              : aiSt.state === 'error'
+                ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400'
+                : 'bg-slate-700/60 hover:bg-slate-700 text-slate-200 border-slate-500/50'}">
+            ${aiSt.state === 'ok' ? '🤖 IA OK' : aiSt.state === 'error' ? '🤖 IA con error' : aiSt.state === 'testing' ? '🤖 Probando…' : '🤖 Probar IA'}
+          </button>`;
         finBar.innerHTML = `
           ${classBtn}
+          ${aiBtn}
           <button type="button" onclick="toggleMarketClosed()"
             class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition border ${window.appState.marketClosed
               ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400'
@@ -1453,31 +1505,29 @@
         `;
 
         const reviewCount = getPendingReviewItems().length;
+        const graveReviewCount = getGraveReviewCount();
+        document.title = graveReviewCount > 0 ? `(${graveReviewCount}) ${BASE_TITLE}` : BASE_TITLE;
         const teacherTabs = [
-          { id: 'matrix', label: '📊 Matriz Estándares (Excel)' },
-          { id: 'reviews', label: `🧾 Revisiones${reviewCount > 0 ? ` (${reviewCount})` : ''}` },
+          { id: 'matrix', label: '📊 Matriz Estándares' },
+          { id: 'reviews', label: `🧾 Revisiones${reviewCount > 0 ? ` (${reviewCount})` : ''}`, pulse: graveReviewCount > 0 },
           { id: 'ranking', label: '🏆 Bolsa y Ranking' },
-          { id: 'podium', label: '🎖️ Podio Ceremonial' },
-          { id: 'rubrics', label: '📐 Rúbricas (Privado)' },
           { id: 'audits', label: '📑 PDFs Entregados' },
-          { id: 'logos', label: '🎨 Concurso Logotipos' },
           { id: 'teams', label: '👥 Equipos, IA y Boletín' },
-          { id: 'auditlog', label: '📜 Historial y Cierres' }
+          { id: 'auditlog', label: '📜 Historial y Cierres' },
+          { id: 'extras', label: '🧰 Podio · Rúbricas · Logos' }
         ];
         navEl.innerHTML = teacherTabs.map(t => `
           <button onclick="switchTab('${t.id}')"
-            class="px-3.5 py-1.5 rounded-lg whitespace-nowrap transition ${window.appState.activeTab === t.id ? 'bg-emerald-600 text-white font-bold' : 'text-slate-300 hover:bg-slate-800'}">
+            class="px-3.5 py-1.5 rounded-lg whitespace-nowrap transition ${window.appState.activeTab === t.id ? 'bg-emerald-600 text-white font-bold' : (t.pulse ? 'animate-pulse bg-rose-600/30 ring-1 ring-rose-400 text-rose-100 font-bold' : 'text-slate-300 hover:bg-slate-800')}">
             ${t.label}
           </button>
         `).join('');
 
         if (window.appState.activeTab === 'matrix') mainEl.innerHTML = renderTeacherMatrixView();
         else if (window.appState.activeTab === 'ranking') mainEl.innerHTML = renderRankingView();
-        else if (window.appState.activeTab === 'podium') mainEl.innerHTML = renderCeremonialPodiumView();
-        else if (window.appState.activeTab === 'rubrics') mainEl.innerHTML = renderTeacherRubricsView();
+        else if (window.appState.activeTab === 'extras') mainEl.innerHTML = renderTeacherExtrasView();
         else if (window.appState.activeTab === 'reviews') mainEl.innerHTML = renderTeacherReviewsView();
         else if (window.appState.activeTab === 'audits') mainEl.innerHTML = renderTeacherAuditsView();
-        else if (window.appState.activeTab === 'logos') mainEl.innerHTML = renderTeacherLogosView();
         else if (window.appState.activeTab === 'teams') mainEl.innerHTML = renderTeacherTeamsView();
         else if (window.appState.activeTab === 'auditlog') mainEl.innerHTML = renderTeacherAuditHistoryView();
 
@@ -4164,6 +4214,205 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
     };
 
     // =========================================================================
+    // AVISOS AL PROFESOR, ESTADO DE LA IA Y COPIA DE SEGURIDAD
+    // =========================================================================
+    const BASE_TITLE = document.title;
+
+    function playAlertBeep() {
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        const ctx = window.__alertAudioCtx || (window.__alertAudioCtx = new Ctx());
+        if (ctx.state === 'suspended') ctx.resume();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = 880;
+        gain.gain.value = 0.08;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.2);
+      } catch (e) { /* sin sonido */ }
+    }
+
+    function notifyTeacherNewSubmission(sub) {
+      if (!needsReview(sub) || !isGraveSubmission(sub)) return;
+      const isPending = sub.status === 'PENDING';
+      if (isPending) {
+        window.appState.aiStatus = { state: 'error', msg: sub.aiError || 'IA no disponible', checkedAt: Date.now() };
+      }
+      playAlertBeep();
+      showToast(
+        isPending
+          ? `⏳ ${sub.teamName} (${sub.taskId}) está esperando tu calificación: la IA no pudo corregir. Mira 🧾 Revisiones o pulsa "IA" para probarla.`
+          : `🚩 ${sub.teamName} (${sub.taskId}): entrega con alerta grave. Mira 🧾 Revisiones.`,
+        isPending ? 'warning' : 'error'
+      );
+    }
+
+    window.testGeminiConnection = async function() {
+      if (window.appState.aiStatus && window.appState.aiStatus.state === 'testing') return;
+      window.appState.aiStatus = { state: 'testing' };
+      renderApp();
+      const t0 = performance.now();
+      try {
+        if (!(window.appState.geminiApiKey || '').trim()) throw new Error('No hay clave de Gemini guardada.');
+        const data = await fetchGeminiWithModelFallback({
+          contents: [{ parts: [{ text: 'Responde solo con la palabra OK.' }] }],
+          generationConfig: { temperature: 0, maxOutputTokens: 64 }
+        });
+        if (!data || !Array.isArray(data.candidates) || data.candidates.length === 0) throw new Error('La IA respondió sin contenido.');
+        window.appState.aiStatus = { state: 'ok', ms: Math.round(performance.now() - t0), model: data.modelVersion || '', checkedAt: Date.now() };
+        showToast(`🤖 IA operativa (${window.appState.aiStatus.ms} ms).`, 'success');
+      } catch (err) {
+        window.appState.aiStatus = { state: 'error', msg: String(err.message || err).slice(0, 220), checkedAt: Date.now() };
+        showToast('🤖 La IA no responde: ' + window.appState.aiStatus.msg, 'error');
+      }
+      renderApp();
+    };
+
+    function aiStatusLine() {
+      const st = window.appState.aiStatus || { state: 'unknown' };
+      const hora = st.checkedAt ? new Date(st.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+      if (st.state === 'ok') return `<span class="text-emerald-700">✔ Respondió en ${st.ms} ms${st.model ? ` · ${escapeHtml(st.model)}` : ''} (${hora})</span>`;
+      if (st.state === 'error') return `<span class="text-rose-700">✖ ${escapeHtml(st.msg || 'Error')} (${hora})</span>`;
+      if (st.state === 'testing') return '<span class="text-slate-500">⏳ Probando...</span>';
+      return '<span class="text-slate-400">Aún sin probar en esta sesión.</span>';
+    }
+
+    // ---- Copia de seguridad ----
+    const BACKUP_COLLECTIONS = ['teams', 'submissions', 'rubrics', 'peer_evals', 'protocol_events', 'market_sessions', 'audit_logs'];
+    const BACKUP_SECRET_CONFIG_FIELDS = ['geminiApiKey', 'teacherCode'];
+    let isBackupBusy = false;
+
+    async function buildBackupObject() {
+      const collections = {};
+      for (const col of BACKUP_COLLECTIONS) {
+        const snap = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', col));
+        collections[col] = {};
+        snap.forEach(d => { collections[col][d.id] = d.data(); });
+      }
+      const cfgSnap = await getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'));
+      const config = cfgSnap.exists() ? { ...cfgSnap.data() } : {};
+      BACKUP_SECRET_CONFIG_FIELDS.forEach(k => { delete config[k]; });
+      return { app: 'EcoConsultora', backupVersion: 1, appId, createdAt: new Date().toISOString(), config, collections };
+    }
+
+    function downloadBackupObject(obj, prefix = 'EcoConsultora_copia') {
+      const stamp = new Date().toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
+      const blob = new Blob([JSON.stringify(obj)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${prefix}_${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+    }
+
+    function backupCountsText(obj) {
+      const c = obj.collections || {};
+      const n = (k) => Object.keys(c[k] || {}).length;
+      return `${n('teams')} equipos, ${n('submissions')} entregas, ${n('peer_evals')} registros de dividendos, ${n('audit_logs')} operaciones de historial y ${n('market_sessions')} cierres`;
+    }
+
+    window.downloadBackup = async function() {
+      if (useLocalFallback || !currentUser) {
+        showToast('La copia de seguridad necesita la conexión con Firebase.', 'error');
+        return;
+      }
+      if (isBackupBusy) return;
+      isBackupBusy = true;
+      try {
+        showToast('💾 Preparando la copia de seguridad...', 'info');
+        const obj = await buildBackupObject();
+        downloadBackupObject(obj);
+        showToast(`💾 Copia descargada: ${backupCountsText(obj)}.`, 'success');
+      } catch (err) {
+        console.error(err);
+        showToast('No se pudo crear la copia de seguridad: ' + (err.message || err), 'error');
+      } finally {
+        isBackupBusy = false;
+      }
+    };
+
+    window.openRestoreBackupPicker = function() {
+      const input = document.getElementById('backup-file-input');
+      if (input) { input.value = ''; input.click(); }
+    };
+
+    window.handleBackupFileSelected = async function(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      if (useLocalFallback || !currentUser) {
+        showToast('Restaurar necesita la conexión con Firebase.', 'error');
+        return;
+      }
+      if (isBackupBusy) return;
+      let obj;
+      try {
+        obj = JSON.parse(await file.text());
+      } catch (e) {
+        showToast('El archivo no es una copia válida (no se puede leer).', 'error');
+        return;
+      }
+      if (!obj || obj.app !== 'EcoConsultora' || !obj.collections || typeof obj.collections !== 'object') {
+        showToast('Este archivo no es una copia de seguridad de EcoConsultora.', 'error');
+        return;
+      }
+      const fecha = obj.createdAt ? new Date(obj.createdAt).toLocaleString('es-ES') : 'fecha desconocida';
+      const ok = confirm(
+        `Vas a RESTAURAR la copia del ${fecha}:\n${backupCountsText(obj)}.\n\n` +
+        `Esto SUSTITUYE los datos actuales (equipos, entregas, dividendos, historial y cierres).\n` +
+        `Antes se descargará automáticamente una copia del estado actual por si te arrepientes.\n\n¿Continuar?`
+      );
+      if (!ok) return;
+
+      isBackupBusy = true;
+      try {
+        showToast('♻️ Guardando antes una copia del estado actual...', 'info');
+        downloadBackupObject(await buildBackupObject(), 'EcoConsultora_antes_de_restaurar');
+
+        showToast('♻️ Restaurando datos... no cierres la página.', 'info');
+        for (const col of BACKUP_COLLECTIONS) {
+          if (!obj.collections[col] || typeof obj.collections[col] !== 'object') continue; // no tocar lo que la copia no incluye
+          const target = obj.collections[col];
+          const existing = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', col));
+          const toDelete = [];
+          existing.forEach(d => { if (!(d.id in target)) toDelete.push(d.id); });
+          for (let i = 0; i < toDelete.length; i += 10) {
+            await Promise.all(toDelete.slice(i, i + 10).map(id => deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', col, id))));
+          }
+          const ids = Object.keys(target);
+          for (let i = 0; i < ids.length; i += 10) {
+            await Promise.all(ids.slice(i, i + 10).map(id => setDoc(doc(db, 'artifacts', appId, 'public', 'data', col, id), target[id])));
+          }
+        }
+        if (obj.config && typeof obj.config === 'object' && Object.keys(obj.config).length > 0) {
+          const cfg = { ...obj.config };
+          BACKUP_SECRET_CONFIG_FIELDS.forEach(k => { delete cfg[k]; });
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'config', 'seeded_v3'), cfg, { merge: true });
+        }
+        await logAuditAction({
+          category: 'DOCENTE',
+          actionType: 'COPIA_RESTAURADA',
+          teamCode: 'MINISTERIO',
+          teamName: 'Ministerio (Profesor)',
+          summary: `Copia de seguridad restaurada (${fecha})`,
+          details: backupCountsText(obj),
+          amountDelta: 0
+        });
+        showToast('✅ Copia restaurada correctamente.', 'success');
+      } catch (err) {
+        console.error(err);
+        showToast('Error al restaurar: ' + (err.message || err) + '. Se descargó antes una copia del estado anterior.', 'error');
+      } finally {
+        isBackupBusy = false;
+        renderApp();
+      }
+    };
+
+    // =========================================================================
     // PANEL DE REVISIONES DEL PROFESOR (entregas pendientes y con alertas)
     // =========================================================================
     const DEFENSE_PCT = { CORRECTA: 5, NORMAL: 0, INCORRECTA: -5 };
@@ -4171,19 +4420,30 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
     function computeReviewFlags(sub) {
       const flags = [];
       const isPending = sub.status === 'PENDING';
-      if (isPending) flags.push({ label: 'Sin calificar: la IA no estaba disponible', tone: 'rose' });
-      if (sub.annulledByAuthorship) flags.push({ label: 'Anulada: falta el Anexo de Autoría y Uso de IA', tone: 'rose' });
-      if (sub.aiGeneratedPenalty) flags.push({ label: 'Posible texto generado con IA', tone: 'amber' });
-      if (sub.offTopic) flags.push({ label: 'Posible trabajo fuera de tema', tone: 'amber' });
-      if (Number(sub.plagiarismRisk) >= 65) flags.push({ label: `Similitud ${sub.plagiarismRisk}% con ${sub.plagiarismSource || 'otro equipo'}`, tone: 'amber' });
+      const add = (label, severity) => flags.push({ label, severity, tone: severity === 'grave' ? 'rose' : 'slate' });
+      if (isPending) add('Sin calificar: la IA no estaba disponible', 'grave');
+      if (sub.annulledByAuthorship) add('Anulada: falta el Anexo de Autoría y Uso de IA', 'grave');
+      if (sub.aiGeneratedPenalty) add('Posible texto generado con IA', 'grave');
+      if (sub.offTopic) add('Posible trabajo fuera de tema', 'grave');
+      const sim = Number(sub.plagiarismRisk);
+      if (sim >= 75) add(`Similitud ${sim}% con ${sub.plagiarismSource || 'otro equipo'}`, 'grave');
+      else if (sim >= 65) add(`Similitud ${sim}% con ${sub.plagiarismSource || 'otro equipo'}`, 'leve');
       if (!isPending && !sub.annulledByAuthorship) {
-        if (Number(sub.score) >= 9.5) flags.push({ label: 'Nota muy alta', tone: 'sky' });
-        else if (Number(sub.score) <= 2) flags.push({ label: 'Nota muy baja', tone: 'amber' });
+        if (Number(sub.score) >= 9.5) add('Nota muy alta', 'leve');
+        else if (Number(sub.score) <= 2) add('Nota muy baja', 'leve');
       }
       if (!isPending && (sub.defenseDetails || []).some(d => d.rating === 'INCORRECTA')) {
-        flags.push({ label: 'Defensa penalizada (-5%) sin confirmar', tone: 'amber' });
+        add('Defensa penalizada (-5%)', 'leve');
       }
       return flags;
+    }
+
+    function isGraveSubmission(sub) {
+      return sub.status === 'PENDING' || computeReviewFlags(sub).some(f => f.severity === 'grave');
+    }
+
+    function getGraveReviewCount() {
+      return getPendingReviewItems().filter(isGraveSubmission).length;
     }
 
     function needsReview(sub) {
@@ -4194,10 +4454,11 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
 
     function getPendingReviewItems() {
       const subs = window.appState.submissions || [];
+      const rank = (s) => s.status === 'PENDING' ? 2 : (isGraveSubmission(s) ? 1 : 0);
       return subs
         .map((s, i) => ({ s, i }))
         .filter(x => needsReview(x.s))
-        .sort((a, b) => ((b.s.status === 'PENDING') - (a.s.status === 'PENDING')) || (b.i - a.i))
+        .sort((a, b) => (rank(b.s) - rank(a.s)) || (b.i - a.i))
         .map(x => x.s);
     }
 
@@ -4214,11 +4475,78 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
     };
 
     function flagChipHtml(f) {
-      const cls = f.tone === 'rose' ? 'bg-rose-100 text-rose-800 border-rose-200'
-        : f.tone === 'sky' ? 'bg-sky-100 text-sky-800 border-sky-200'
-        : 'bg-amber-100 text-amber-900 border-amber-200';
+      const cls = f.tone === 'rose' ? 'bg-rose-100 text-rose-800 border-rose-300'
+        : 'bg-slate-100 text-slate-700 border-slate-300';
       return `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border ${cls}">${escapeHtml(f.label)}</span>`;
     }
+
+    function getSelectableReviewIds() {
+      return getPendingReviewItems().filter(s => s.status !== 'PENDING').map(s => s.id);
+    }
+
+    window.toggleReviewSelect = function(id, checked) {
+      const set = new Set(window.appState.reviewSelected || []);
+      if (checked) set.add(id); else set.delete(id);
+      window.appState.reviewSelected = [...set];
+      renderApp();
+    };
+
+    window.toggleReviewSelectAll = function(checked) {
+      window.appState.reviewSelected = checked ? getSelectableReviewIds() : [];
+      renderApp();
+    };
+
+    window.selectReviewsLeves = function() {
+      window.appState.reviewSelected = getPendingReviewItems()
+        .filter(s => s.status !== 'PENDING' && !isGraveSubmission(s))
+        .map(s => s.id);
+      renderApp();
+    };
+
+    window.confirmSelectedReviews = async function() {
+      const selectable = new Set(getSelectableReviewIds());
+      const ids = (window.appState.reviewSelected || []).filter(id => selectable.has(id));
+      if (ids.length === 0) {
+        showToast('Marca primero alguna entrega.', 'info');
+        return;
+      }
+      const graves = ids.filter(id => {
+        const s = window.appState.submissions.find(x => x.id === id);
+        return s && isGraveSubmission(s);
+      }).length;
+      const msg = `¿Dar por buenas ${ids.length} entrega(s)?\n\nSe mantienen su nota, su saldo y las valoraciones de defensa tal y como están.${graves ? `\n\n⚠️ ${graves} de ellas tienen alertas graves (en rojo).` : ''}`;
+      if (!confirm(msg)) return;
+
+      const resumen = [];
+      for (const id of ids) {
+        const idx = window.appState.submissions.findIndex(x => x.id === id);
+        if (idx === -1) continue;
+        const sub = window.appState.submissions[idx];
+        const updated = {
+          ...sub,
+          status: 'REVIEWED',
+          reviewedAt: Date.now(),
+          defenseDetails: (sub.defenseDetails || []).map(d => ({ ...d, confirmedByTeacher: true }))
+        };
+        window.appState.submissions[idx] = updated;
+        if (!useLocalFallback && currentUser) {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'submissions', sub.id), updated);
+        }
+        resumen.push(`${sub.teamName} ${sub.taskId}`);
+      }
+      window.appState.reviewSelected = [];
+      await logAuditAction({
+        category: 'DOCENTE',
+        actionType: 'REVISION_MASIVA',
+        teamCode: 'MINISTERIO',
+        teamName: 'Ministerio (Profesor)',
+        summary: `Revisión masiva: ${resumen.length} entrega(s) confirmadas sin cambios`,
+        details: resumen.join(' · ').slice(0, 400),
+        amountDelta: 0
+      });
+      showToast(`✔ ${resumen.length} entrega(s) confirmadas.`, 'success');
+      renderApp();
+    };
 
     function renderTeacherReviewsView() {
       const showAll = window.appState.reviewsShowAll === true;
@@ -4226,21 +4554,41 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
       const allItems = [...(window.appState.submissions || [])].reverse();
       const list = showAll ? allItems : pendingItems;
       const pendingAiCount = pendingItems.filter(s => s.status === 'PENDING').length;
+      const graveCount = pendingItems.filter(isGraveSubmission).length;
+      const leveCount = pendingItems.length - graveCount;
+
+      const selectableIds = getSelectableReviewIds();
+      const selected = (window.appState.reviewSelected || []).filter(id => selectableIds.includes(id));
+      window.appState.reviewSelected = selected;
+      const allChecked = selectableIds.length > 0 && selected.length === selectableIds.length;
+      const btnBase = 'inline-flex items-center justify-center gap-1.5 h-10 px-3.5 rounded-xl text-xs font-bold whitespace-nowrap transition';
 
       return `
         <div class="space-y-5">
-          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3">
+          <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4">
             <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
               <div class="min-w-0">
                 <h1 class="text-xl font-bold text-slate-900">🧾 Panel de Revisiones</h1>
-                <p class="text-xs sm:text-sm text-slate-500 mt-1">Entregas que necesitan tu ojo: sin calificar (la IA falló), alertas de IA, plagio o fuera de tema, notas extremas, anulaciones y defensas penalizadas. Al revisar una entrega puedes cambiar la nota y confirmar o ajustar la valoración de la defensa; el saldo del equipo se recalcula solo.</p>
+                <p class="text-xs sm:text-sm text-slate-500 mt-1">En <strong class="text-rose-700">rojo</strong> lo grave (sin calificar, anuladas, posible IA, fuera de tema, plagio ≥75 %). En gris lo leve (notas extremas, similitud 65–74 %, defensa penalizada). Marca varias y confírmalas de golpe, o abre una para cambiar la nota o la defensa; el saldo se recalcula solo.</p>
+                <p class="text-xs font-bold mt-2"><span class="text-rose-700">🔴 ${graveCount} grave(s)</span> <span class="text-slate-400">·</span> <span class="text-slate-600">⚪ ${leveCount} leve(s)</span></p>
               </div>
               <div class="grid grid-cols-2 gap-2 shrink-0">
-                <button type="button" onclick="setReviewsShowAll(false)" class="inline-flex items-center justify-center h-10 px-3 rounded-xl text-xs font-bold whitespace-nowrap border ${!showAll ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}">Por revisar (${pendingItems.length})</button>
-                <button type="button" onclick="setReviewsShowAll(true)" class="inline-flex items-center justify-center h-10 px-3 rounded-xl text-xs font-bold whitespace-nowrap border ${showAll ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}">Todas las entregas (${allItems.length})</button>
+                <button type="button" onclick="setReviewsShowAll(false)" class="${btnBase} border ${!showAll ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}">Por revisar (${pendingItems.length})</button>
+                <button type="button" onclick="setReviewsShowAll(true)" class="${btnBase} border ${showAll ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}">Todas (${allItems.length})</button>
               </div>
             </div>
-            ${pendingAiCount > 0 ? `<div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900"><strong>${pendingAiCount}</strong> entrega(s) esperan tu calificación: no suman nota ni facturación hasta que las califiques.</div>` : ''}
+
+            ${pendingAiCount > 0 ? `<div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900"><strong>${pendingAiCount}</strong> entrega(s) esperan tu calificación: no suman nota ni facturación hasta que las califiques una a una.</div>` : ''}
+
+            <div class="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+              <label class="${btnBase} border border-slate-300 bg-white text-slate-700 cursor-pointer mt-3">
+                <input type="checkbox" ${allChecked ? 'checked' : ''} ${selectableIds.length === 0 ? 'disabled' : ''} onchange="toggleReviewSelectAll(this.checked)" class="w-4 h-4 accent-emerald-600" />
+                Marcar todas (${selectableIds.length})
+              </label>
+              <button type="button" onclick="selectReviewsLeves()" class="${btnBase} border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 mt-3">Marcar solo leves</button>
+              <button type="button" onclick="confirmSelectedReviews()" ${selected.length === 0 ? 'disabled' : ''}
+                class="${btnBase} mt-3 ${selected.length === 0 ? 'bg-slate-200 text-slate-400 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'}">✔ Confirmar marcadas (${selected.length})</button>
+            </div>
           </div>
 
           ${list.length === 0 ? `
@@ -4255,25 +4603,36 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                 const task = window.TASKS_CATALOG.find(t => t.id === s.taskId) || { title: s.taskId };
                 const flags = computeReviewFlags(s);
                 const isPending = s.status === 'PENDING';
+                const grave = isGraveSubmission(s);
+                const needs = needsReview(s);
+                const isSel = selected.includes(s.id);
                 const defTxt = (s.defenseDetails || []).map(d => `${escapeHtml(d.student)}: ${escapeHtml(d.rating)}`).join(' · ');
+                const checkCell = isPending
+                  ? '<span title="Las pendientes hay que calificarlas una a una" class="w-4 text-center text-slate-300 text-sm leading-none mt-1">🔒</span>'
+                  : (needs
+                      ? `<input type="checkbox" ${isSel ? 'checked' : ''} onchange="toggleReviewSelect('${s.id}', this.checked)" class="w-4 h-4 mt-1 accent-emerald-600 shrink-0" />`
+                      : '<span class="w-4 shrink-0"></span>');
                 return `
-                  <div class="bg-white rounded-2xl p-4 border ${isPending ? 'border-amber-300' : 'border-slate-200'} shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
-                    <div class="min-w-0 space-y-1.5">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <span class="font-mono-num text-xs font-extrabold px-2 py-0.5 rounded bg-slate-900 text-emerald-400">${escapeHtml(s.taskId)}</span>
-                        <span class="text-sm font-extrabold text-slate-900">${escapeHtml(s.teamName)}</span>
-                        <span class="text-xs text-slate-500 truncate">${escapeHtml(task.title)}</span>
-                        <span class="font-mono-num text-[11px] text-slate-400">${escapeHtml(s.timestamp || '')}</span>
+                  <div class="rounded-2xl p-4 border shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3 ${grave && needs ? 'bg-rose-50/60 border-rose-300' : 'bg-white border-slate-200'}">
+                    <div class="flex items-start gap-3 min-w-0">
+                      ${checkCell}
+                      <div class="min-w-0 space-y-1.5">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <span class="font-mono-num text-xs font-extrabold px-2 py-0.5 rounded bg-slate-900 text-emerald-400">${escapeHtml(s.taskId)}</span>
+                          <span class="text-sm font-extrabold text-slate-900">${escapeHtml(s.teamName)}</span>
+                          <span class="text-xs text-slate-500 truncate">${escapeHtml(task.title)}</span>
+                          <span class="font-mono-num text-[11px] text-slate-400">${escapeHtml(s.timestamp || '')}</span>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          ${flags.length ? flags.map(flagChipHtml).join('') : '<span class="text-[11px] text-slate-400">Sin alertas</span>'}
+                          ${s.reviewedAt ? '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border bg-emerald-50 text-emerald-800 border-emerald-200">✔ Revisada</span>' : ''}
+                        </div>
+                        ${defTxt ? `<p class="text-[11px] text-slate-500 truncate">🎙️ ${defTxt}</p>` : ''}
                       </div>
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        ${flags.length ? flags.map(flagChipHtml).join('') : '<span class="text-[11px] text-slate-400">Sin alertas</span>'}
-                        ${s.reviewedAt ? '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border bg-emerald-50 text-emerald-800 border-emerald-200">✔ Revisada</span>' : ''}
-                      </div>
-                      ${defTxt ? `<p class="text-[11px] text-slate-500 truncate">🎙️ ${defTxt}</p>` : ''}
                     </div>
                     <div class="flex items-center gap-3 shrink-0">
-                      <span class="font-mono-num text-xl font-extrabold ${isPending ? 'text-amber-500' : Number(s.score) >= 5 ? 'text-emerald-600' : 'text-rose-600'}">${isPending ? '⏳' : Number(s.score).toFixed(1)}</span>
-                      <button type="button" onclick="openReviewModal('${s.id}')" class="inline-flex items-center justify-center h-10 px-4 rounded-xl text-xs font-bold whitespace-nowrap ${isPending ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-indigo-600 hover:bg-indigo-700 text-white'}">${isPending ? 'Calificar' : 'Revisar'}</button>
+                      <span class="font-mono-num text-xl font-extrabold ${isPending ? 'text-rose-500' : Number(s.score) >= 5 ? 'text-emerald-600' : 'text-rose-600'}">${isPending ? '⏳' : Number(s.score).toFixed(1)}</span>
+                      <button type="button" onclick="openReviewModal('${s.id}')" class="${btnBase} ${isPending ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-indigo-600 hover:bg-indigo-700 text-white'}">${isPending ? 'Calificar' : 'Revisar'}</button>
                     </div>
                   </div>
                 `;
@@ -4729,7 +5088,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
               <div class="flex items-center justify-between mb-1">
                 <h2 class="text-base font-bold text-slate-900">🤖 Motor Gemini IA (Firestore)</h2>
                 <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold ${hasApiKey ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">
-                  ${hasApiKey ? 'Conectada (Gemini 2.5 Flash) ✓' : 'Pendiente'}
+                  ${hasApiKey ? 'Clave guardada ✓' : 'Pendiente'}
                 </span>
               </div>
               <p class="text-xs text-slate-500 mb-3">
@@ -4742,7 +5101,12 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
                   class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0">
                   Guardar
                 </button>
+                <button type="button" onclick="testGeminiConnection()"
+                  class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shrink-0">
+                  🧪 Probar IA
+                </button>
               </div>
+              <p class="text-[11px] mt-2 font-semibold">${aiStatusLine()}</p>
             </div>
 
             <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
@@ -5842,7 +6206,15 @@ Devuelve EXCLUSIVAMENTE un JSON válido con este formato (evalúa TODOS los crit
                   <button type="button" onclick="exportAuditHistoryPdf('GLOBAL')" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-slate-900 hover:bg-slate-800 text-white">🖨️ PDF · Informe global</button>
                 </div>
               </div>
-              <button type="button" onclick="clearAllAuditHistoryAndClosures()" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition w-full xl:w-auto xl:shrink-0 bg-white border border-rose-300 text-rose-700 hover:bg-rose-50">🗑️ Vaciar Registros y Cierres</button>
+              <div class="xl:shrink-0">
+                <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Datos</p>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button type="button" onclick="downloadBackup()" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-sky-600 hover:bg-sky-700 text-white">💾 Copia de seguridad</button>
+                  <button type="button" onclick="openRestoreBackupPicker()" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-white border border-sky-300 text-sky-800 hover:bg-sky-50">📂 Restaurar copia</button>
+                  <button type="button" onclick="clearAllAuditHistoryAndClosures()" class="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition bg-white border border-rose-300 text-rose-700 hover:bg-rose-50">🗑️ Vaciar registros</button>
+                </div>
+                <input type="file" id="backup-file-input" accept="application/json,.json" class="hidden" onchange="handleBackupFileSelected(event)" />
+              </div>
             </div>
           </div>
 
@@ -6206,7 +6578,7 @@ ${r.details}` : ''}`,
           docPdf.text(`Historial Individual: ${t.name} (${t.code})`, 14, 11.5);
           docPdf.setFontSize(9);
           docPdf.setTextColor(52, 211, 153);
-          docPdf.text(`Saldo Actual: ${formatCurrency(t.balance)} | Operaciones: ${teamRecs.length}`, 283, 11.5, { align: 'right' });
+          docPdf.text(`Saldo Actual: ${formatCurrency(t.balance)} | Operaciones: ${tRecs.length}`, 283, 11.5, { align: 'right' });
 
           docPdf.autoTable({
             startY: 24,
