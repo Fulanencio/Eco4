@@ -344,6 +344,7 @@
       { id: '5a', std: '4.1', level: 'AZUL', levelName: 'Sencillo', invest: 2000, rate: 400, aiExtraCost: 250, slidesRec: '3–4 diapositivas', title: 'Explicación de las diferentes fuentes de energía renovables', brief: 'Clasifica y explica el funcionamiento físico de las principales energías renovables (solar fotovoltaica/térmica, eólica, hidráulica, biomasa y geotérmica).' },
       { id: '5b', std: '4.1', level: 'AZUL', levelName: 'Sencillo', invest: 2000, rate: 400, aiExtraCost: 250, slidesRec: '3–4 diapositivas', title: 'Explicación de las diferentes fuentes de energía no renovables', brief: 'Describe el origen, extracción y proceso de generación eléctrica de combustibles fósiles (carbón, petróleo, gas natural) y energía nuclear de fisión.' },
       { id: '6a', std: '5.1', level: 'AZUL', levelName: 'Sencillo', invest: 2000, rate: 400, aiExtraCost: 250, slidesRec: '3–4 diapositivas', title: 'Procedimientos para la obtención de hidrógeno como vector energético', brief: 'Explica por qué el H₂ es un vector energético y compara electrólisis del agua (hidrógeno verde) frente al reformado con vapor de gas natural (hidrógeno gris/azul).' },
+      { id: '10a', std: 'B5-2.2', level: 'AZUL', levelName: 'Sencillo', invest: 2000, rate: 400, aiExtraCost: 250, slidesRec: '3–4 diapositivas', title: 'Vertidos tóxicos: impacto medioambiental y social', brief: 'Analiza un caso real de vertido tóxico (por ejemplo Aznalcóllar–Doñana 1998, Minamata o el lodo rojo de Ajka): qué sustancias se vertieron, cómo se acumulan en la cadena trófica, qué consecuencias tuvo para la salud y la economía de la población y cómo se podría haber evitado o reparado.' },
 
       // ROJO
       { id: '1a', std: '1.1', level: 'ROJO', levelName: 'Intermedio', invest: 5000, rate: 1000, aiExtraCost: 500, slidesRec: '5–7 diapositivas', title: 'Identificación de los principales problemas medioambientales', brief: 'Diagnostica los problemas ambientales globales y locales más graves: incremento del efecto invernadero, destrucción de ozono estratosférico, lluvia ácida y contaminación hídrica.' },
@@ -365,7 +366,7 @@
       { id: '9a', std: '6.1', level: 'AMARILLO', levelName: 'Investigación', invest: 10000, rate: 2000, aiExtraCost: 1000, slidesRec: '8–10 diapositivas', title: 'Implicaciones medioambientales de los tratados y protocolos internacionales', brief: 'Analiza el impacto real, objetivos y mecanismos del Protocolo de Montreal, Protocolo de Kioto, Acuerdo de París y Cumbres del Clima (COP).' }
     ];
 
-    // RÚBRICAS PROPIAS Y ESPECÍFICAS PARA CADA UNO DE LOS 19 TRABAJOS
+    // RÚBRICAS PROPIAS Y ESPECÍFICAS PARA CADA UNO DE LOS 20 TRABAJOS
     const DEFAULT_RUBRICS = {
       '4a': [
         { name: 'Lectura e interpretación de climogramas', weight: 30, desc: 'Determina correctamente aridez (índice de Gaussen), amplitud térmica y distribución estacional de lluvias.' },
@@ -390,6 +391,12 @@
         { name: 'Electrólisis del agua (Hidrógeno verde)', weight: 35, desc: 'Describe la disociación de H₂O mediante electricidad renovable y las reacciones en electrodos.' },
         { name: 'Reformado de gas natural (H₂ gris y azul)', weight: 25, desc: 'Contrasta el reformado con vapor de metano (CH₄), emisiones de CO₂ y captura de carbono.' },
         { name: 'Código de colores y limpieza visual (3–4 diap.)', weight: 15, desc: 'Resume visualmente la comparativa de pureza, coste y huella de carbono.' }
+      ],
+      '10a': [
+        { name: 'Caso real y origen del vertido', weight: 25, desc: 'Describe un episodio real (p. ej. Aznalcóllar–Doñana, Minamata, Ajka): actividad que lo causó, sustancias vertidas y medio afectado.' },
+        { name: 'Contaminantes tóxicos, bioacumulación y efectos ecológicos', weight: 30, desc: 'Identifica metales pesados u otros compuestos tóxicos y explica la bioacumulación y biomagnificación en la cadena trófica.' },
+        { name: 'Consecuencias sociales y medidas de prevención/reparación', weight: 30, desc: 'Evalúa el impacto en salud, pesca, agricultura y economía local, y propone prevención, depuración y quién debe asumir el coste (“quien contamina paga”).' },
+        { name: 'Esquemas visuales y síntesis (3–4 diap.)', weight: 15, desc: 'Usa líneas de tiempo, mapas o esquemas de la cadena trófica claros y sin saturación textual.' }
       ],
       '1a': [
         { name: 'Contaminación atmosférica global', weight: 30, desc: 'Diferencia con rigor el calentamiento global, el agujero de ozono estratosférico y la lluvia ácida.' },
@@ -501,6 +508,10 @@
         '¿Por qué afirmáis en vuestra presentación que el hidrógeno es un vector energético y no una fuente de energía primaria?',
         'Compara el proceso de obtención del hidrógeno verde frente al hidrógeno gris que habéis incluido en vuestras diapositivas.'
       ],
+      '10a': [
+        '¿Qué sustancias tóxicas se vertieron en el caso que habéis presentado y por qué se acumulan en los seres vivos de la cadena trófica?',
+        '¿Qué medida de prevención o reparación propondríais para que un vertido como el de vuestro caso no se repitiera, y quién debería asumir su coste?'
+      ],
       '1a': [
         'De los problemas medioambientales que habéis diagnosticado, ¿cuál tiene impacto local más inmediato y cuál tiene alcance planetario?',
         '¿Cómo habéis diferenciado en vuestra presentación el efecto invernadero del agujero en la capa de ozono?'
@@ -568,6 +579,7 @@
       '5a': ['renovable', 'solar', 'eolica', 'hidraulica', 'biomasa', 'geotermica', 'mareomotriz', 'fotovoltaica', 'aerogenerador'],
       '5b': ['no renovable', 'carbon', 'petroleo', 'gas natural', 'nuclear', 'fision', 'uranio', 'fosil', 'termica'],
       '6a': ['hidrogeno', 'vector', 'electrolisis', 'reformado', 'metano', 'verde', 'gris', 'azul'],
+      '10a': ['vertido', 'toxico', 'metales', 'mercurio', 'bioacumulacion', 'biomagnificacion', 'contamina', 'cadena trofica', 'salud'],
       '1a': ['problema', 'invernadero', 'ozono', 'lluvia acida', 'eutrofizacion', 'contaminacion', 'marea negra', 'erosion'],
       '1b': ['causa', 'cfc', 'dioxido', 'azufre', 'nitrogeno', 'metano', 'vertido', 'emision', 'actividad'],
       '1c': ['solucion', 'filtro', 'depuradora', 'edar', 'catalizador', 'remediacion', 'normativa', 'prevencion'],
@@ -3700,7 +3712,7 @@ function renderIdentityBankView() {
       const teams = Object.values(window.appState.teams).sort((a, b) => a.code.localeCompare(b.code));
       const maxBalance = teams.length ? Math.max(...teams.map(t => t.balance)) : 0;
       const minBalance = teams.length ? Math.min(...teams.map(t => t.balance)) : 0;
-      const standardsList = ['1.1', '1.2', '2.1', '2.2', '3.1', '4.1', '5.1', '5.2', '6', '6.1'];
+      const standardsList = ['1.1', '1.2', '2.1', '2.2', '3.1', '4.1', '5.1', '5.2', '6', '6.1', 'B5-2.2'];
 
       return teams.map(team => {
         const bestSubs = getTeamBestSubmissions(team.code);
@@ -3733,7 +3745,7 @@ function renderIdentityBankView() {
 
     window.exportGradesCsv = function(mode = 'TEAMS') {
       const rowsData = computeFullGradeRows();
-      const standardsList = ['1.1', '1.2', '2.1', '2.2', '3.1', '4.1', '5.1', '5.2', '6', '6.1'];
+      const standardsList = ['1.1', '1.2', '2.1', '2.2', '3.1', '4.1', '5.1', '5.2', '6', '6.1', 'B5-2.2'];
       const fmtNum = (val) => val === null || val === undefined ? '' : Number(val).toFixed(2).replace('.', ',');
       let csvLines = [];
 
@@ -3792,7 +3804,7 @@ function renderIdentityBankView() {
 
     window.copyGradesForSheets = function() {
       const rowsData = computeFullGradeRows();
-      const standardsList = ['1.1', '1.2', '2.1', '2.2', '3.1', '4.1', '5.1', '5.2', '6', '6.1'];
+      const standardsList = ['1.1', '1.2', '2.1', '2.2', '3.1', '4.1', '5.1', '5.2', '6', '6.1', 'B5-2.2'];
       const fmtNum = (val) => val === null || val === undefined ? '' : Number(val).toFixed(2).replace('.', ',');
       const headers = ['Consultora', 'Trabajos', 'Capital Neto', 'Extra C2/C5', 'Media', ...standardsList.map(s => `Est.${s}`), ...window.TASKS_CATALOG.map(t => t.id)];
       const lines = [headers.join('\t')];
@@ -3827,7 +3839,7 @@ function renderIdentityBankView() {
             ${['ALL', 'AZUL', 'ROJO', 'AMARILLO'].map(lvl => `
               <button type="button" onclick="setRubricFilter('${lvl}')"
                 class="px-3 py-1.5 rounded-xl border transition ${filter === lvl ? 'bg-slate-900 text-white border-slate-900' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'}">
-                ${lvl === 'ALL' ? 'Todos (19)' : lvl}
+                ${lvl === 'ALL' ? `Todos (${window.TASKS_CATALOG.length})` : lvl}
               </button>
             `).join('')}
           </div>
