@@ -140,7 +140,7 @@
         <div id="header-finance-bar" class="flex items-center gap-2 sm:gap-4"></div>
       </div>
       <div class="bg-slate-800/70 border-t border-slate-800 overflow-x-auto">
-        <nav id="main-nav" class="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap gap-1 sm:gap-2 py-1.5 text-xs sm:text-sm font-medium"></nav>
+        <nav id="main-nav" class="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap lg:flex-nowrap lg:overflow-x-auto gap-1 sm:gap-2 py-1.5 text-xs sm:text-sm font-medium"></nav>
       </div>
     </header>
 
@@ -1131,9 +1131,26 @@ return Math.round(base * getDemandInfo(task.id).mult / 10) * 10;
       if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
     };
 
-    async function saveTeamUpdate(teamCode, updates) {
+    function stampLedgerEntries(oldL, newL) {
+  const oldSet = new Set(oldL || []), newSet = new Set(newL);
+  const key = (e) => `${e.date}|${e.desc}|${e.amount}|${e.type}`;
+  const pool = {};
+  (oldL || []).filter(e => !newSet.has(e)).forEach(e => { const k = key(e); pool[k] = (pool[k] || 0) + 1; });
+  const now = new Date();
+  const day = now.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const session = 'SES-' + String(window.appState.marketSessionNumber || 1).padStart(2, '0');
+  return newL.map(e => {
+    if (!e || e.ts || e.date === 'Inicio' || oldSet.has(e)) return e;
+    const k = key(e);
+    if (pool[k] > 0) { pool[k]--; return e; }
+    return { ...e, ts: now.getTime(), day, session };
+  });
+}
+
+async function saveTeamUpdate(teamCode, updates) {
       if (!window.appState.teams[teamCode]) return;
-      window.appState.teams[teamCode] = { ...window.appState.teams[teamCode], ...updates };
+      if (updates && Array.isArray(updates.ledger)) updates = { ...updates, ledger: stampLedgerEntries(window.appState.teams[teamCode].ledger, updates.ledger) };
+window.appState.teams[teamCode] = { ...window.appState.teams[teamCode], ...updates };
       if (!useLocalFallback && currentUser) {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'teams', teamCode), updates, { merge: true });
       }
@@ -1674,18 +1691,18 @@ window.switchTab = function(tabId) {
         const graveReviewCount = getGraveReviewCount();
         document.title = graveReviewCount > 0 ? `(${graveReviewCount}) ${BASE_TITLE}` : BASE_TITLE;
         const teacherTabs = [
-          { id: 'matrix', label: '📊 Matriz Estándares' },
+          { id: 'matrix', label: '📊 Matriz' },
           { id: 'reviews', label: `🧾 Revisiones${reviewCount > 0 ? ` (${reviewCount})` : ''}`, pulse: graveReviewCount > 0 },
           { id: 'ranking', label: '🏆 Bolsa y Ranking' },
-{ id: 'evolution', label: '📈 Evolución y Crónica' },
-          { id: 'audits', label: '📑 PDFs Entregados' },
-          { id: 'teams', label: '👥 Equipos, IA y Boletín' },
+{ id: 'evolution', label: '📈 Evolución' },
+          { id: 'audits', label: '📑 PDFs' },
+          { id: 'teams', label: '👥 Equipos e IA' },
           { id: 'auditlog', label: '📜 Historial y Cierres' },
           { id: 'extras', label: '🧰 Podio · Rúbricas · Logos' }
         ];
         navEl.innerHTML = teacherTabs.map(t => `
           <button onclick="switchTab('${t.id}')"
-            class="px-3.5 py-1.5 rounded-lg whitespace-nowrap transition ${window.appState.activeTab === t.id ? 'bg-emerald-600 text-white font-bold' : (t.pulse ? 'animate-pulse bg-rose-600/30 ring-1 ring-rose-400 text-rose-100 font-bold' : 'text-slate-300 hover:bg-slate-800')}">
+            class="px-3 xl:px-3.5 py-1.5 rounded-lg whitespace-nowrap shrink-0 transition ${window.appState.activeTab === t.id ? 'bg-emerald-600 text-white font-bold' : (t.pulse ? 'animate-pulse bg-rose-600/30 ring-1 ring-rose-400 text-rose-100 font-bold' : 'text-slate-300 hover:bg-slate-800')}">
             ${t.label}
           </button>
         `).join('');
@@ -1733,17 +1750,17 @@ else if (window.appState.activeTab === 'evolution') mainEl.innerHTML = renderEvo
       `;
 
       const teamTabs = [
-        { id: 'catalog', label: '💼 Licitaciones y Retos (19)' },
-        { id: 'mysubs', label: '📑 Mis Entregas y Correcciones' },
+        { id: 'catalog', label: '💼 Licitaciones' },
+        { id: 'mysubs', label: '📑 Mis Entregas' },
         { id: 'ranking', label: '🏆 Bolsa y Ranking' },
-{ id: 'evolution', label: '📈 Evolución y Crónica' },
-        { id: 'podium', label: '🎖️ Podio Final' },
-        { id: 'dividends', label: '🤝 Reparto Dividendos' },
+{ id: 'evolution', label: '📈 Evolución' },
+        { id: 'podium', label: '🎖️ Podio' },
+        { id: 'dividends', label: '🤝 Dividendos' },
         { id: 'identity', label: '🎨 Logotipo y Banco' }
       ];
       navEl.innerHTML = teamTabs.map(t => `
         <button onclick="switchTab('${t.id}')"
-          class="px-3.5 py-1.5 rounded-lg whitespace-nowrap transition ${window.appState.activeTab === t.id ? 'bg-emerald-600 text-white font-bold' : 'text-slate-300 hover:bg-slate-800'}">
+          class="px-3 xl:px-3.5 py-1.5 rounded-lg whitespace-nowrap shrink-0 transition ${window.appState.activeTab === t.id ? 'bg-emerald-600 text-white font-bold' : 'text-slate-300 hover:bg-slate-800'}">
           ${t.label}
         </button>
       `).join('');
@@ -3375,7 +3392,40 @@ function renderRankingViewCore() {
     };
 
     // VISTA 4: IDENTIDAD CORPORATIVA (TASACIÓN AUTOMÁTICA DE LOGOTIPO POR VISIÓN IA + BANCO)
-    function renderIdentityBankView() {
+    function renderLedgerBySession(team) {
+  const list = (team.ledger || []).filter((item, idx, arr) => {
+    const key = item.id || (item.desc + '|' + item.amount + '|' + item.date);
+    return arr.findIndex(x => (x.id || (x.desc + '|' + x.amount + '|' + x.date)) === key) === idx;
+  });
+  if (!list.length) return '<div class="p-4 text-xs text-slate-400">Sin movimientos todavía.</div>';
+  const groups = [], idx = {};
+  list.forEach(it => {
+    const k = it.session || 'LEGACY';
+    if (!(k in idx)) { idx[k] = groups.length; groups.push({ k, items: [] }); }
+    groups[idx[k]].items.push(it);
+  });
+  groups.sort((a, b) => ((a.k === 'LEGACY') - (b.k === 'LEGACY')) || b.k.localeCompare(a.k));
+  return groups.map((g, gi) => {
+    const inn = g.items.filter(i => i.amount >= 0).reduce((a, i) => a + i.amount, 0);
+    const out = g.items.filter(i => i.amount < 0).reduce((a, i) => a + i.amount, 0);
+    const net = inn + out;
+    const days = [...new Set(g.items.map(i => i.day).filter(Boolean))].reverse();
+    const dayTxt = days.length ? (days.length > 1 ? `${days[0]} – ${days[days.length - 1]}` : days[0]) : '';
+    return `<details ${gi === 0 ? 'open' : ''} class="border-b border-slate-100 last:border-b-0">
+      <summary class="cursor-pointer px-3 py-2.5 bg-slate-50 hover:bg-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span class="font-extrabold text-slate-800">${g.k === 'LEGACY' ? '📁 Movimientos anteriores' : '🔔 ' + g.k}${dayTxt ? ` <span class="font-normal text-slate-500">· ${dayTxt}</span>` : ''} <span class="font-normal text-slate-400">· ${g.items.length} mov.</span></span>
+        <span class="font-mono-num font-bold"><span class="text-emerald-600">+${formatCurrency(inn)}</span> <span class="text-rose-600">${out ? '−' + formatCurrency(Math.abs(out)) : ''}</span> <span class="${net >= 0 ? 'text-emerald-700' : 'text-rose-700'}">= ${net >= 0 ? '+' : '−'}${formatCurrency(Math.abs(net))}</span></span>
+      </summary>
+      <div class="divide-y divide-slate-100">${g.items.map(item => `
+        <div class="p-3 flex items-center justify-between text-xs hover:bg-slate-50">
+          <div><p class="font-semibold text-slate-800">${item.desc}</p><p class="text-[11px] text-slate-400">${item.day ? item.day + ' · ' : ''}${item.date}</p></div>
+          <span class="font-mono-num font-bold ${item.amount >= 0 ? 'text-emerald-600' : 'text-rose-600'}">${item.amount >= 0 ? '+' : ''}${formatCurrency(item.amount)}</span>
+        </div>`).join('')}</div>
+    </details>`;
+  }).join('');
+}
+
+function renderIdentityBankView() {
       const team = window.appState.teams[window.appState.currentTeamCode];
       const cfg = team.logoConfig || { configured: false, imageUrl: '', colors: 1, texts: 1, shapes: 1, cost: 0, auditNote: '' };
       const previewUrl = cfg.imageUrl || createDefaultLogoSvg('#065f46', '#34d399', team.code.slice(-2));
@@ -3443,26 +3493,13 @@ function renderRankingViewCore() {
             <div class="flex items-center justify-between mb-4">
               <div>
                 <h2 class="text-lg font-bold text-slate-900">Extracto de Cuenta Corporativa</h2>
-                <p class="text-xs text-slate-500">Movimientos automáticos de capital, licitaciones y tasas</p>
+                <p class="text-xs text-slate-500">Movimientos agrupados por sesión de mercado, con día y hora</p>
               </div>
               <span class="font-mono-num font-extrabold text-lg text-emerald-600">${formatCurrency(team.balance)}</span>
             </div>
 
-            <div class="flex-1 overflow-y-auto max-h-80 divide-y divide-slate-100 border border-slate-100 rounded-xl">
-              ${(team.ledger || []).filter((item, idx, arr) => {
-                const key = item.id || (item.desc + '|' + item.amount + '|' + item.date);
-                return arr.findIndex(x => (x.id || (x.desc + '|' + x.amount + '|' + x.date)) === key) === idx;
-              }).map(item => `
-                <div class="p-3 flex items-center justify-between text-xs hover:bg-slate-50">
-                  <div>
-                    <p class="font-semibold text-slate-800">${item.desc}</p>
-                    <p class="text-[11px] text-slate-400">${item.date}</p>
-                  </div>
-                  <span class="font-mono-num font-bold ${item.amount >= 0 ? 'text-emerald-600' : 'text-rose-600'}">
-                    ${item.amount >= 0 ? '+' : ''}${formatCurrency(item.amount)}
-                  </span>
-                </div>
-              `).join('')}
+            <div class="flex-1 overflow-y-auto max-h-[30rem] border border-slate-100 rounded-xl">
+              ${renderLedgerBySession(team)}
             </div>
           </div>
         </div>
