@@ -1446,7 +1446,7 @@ return Math.round(base * getDemandInfo(task.id).mult / 10) * 10;
     }
 
     // ===== MEJORAS: tarifa por demanda, prima proporcional, avisos, Bolsa en Directo y Evolución =====
-const LEADER_BONUS_PCT = 0.75;
+const LEADER_BONUS_PCT = 0.25;
 const START_CAPITAL = 100000;
 const getLeaderBonus = (task) => Math.round(((task && task.invest) || 2000) * LEADER_BONUS_PCT);
 const sgnEur = (d) => `${d >= 0 ? '+' : '−'}${formatCurrency(Math.abs(d))}`;
