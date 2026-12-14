@@ -1012,7 +1012,7 @@ return Math.round(base * getDemandInfo(task.id).mult / 10) * 10;
         snap.forEach(d => list.push(d.data()));
         list.sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
         window.appState.marketSessions = list;
-        if ((window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'auditlog') || (window.appState.currentRole && ['live', 'evolution'].includes(window.appState.activeTab))) renderApp();
+        if ((window.appState.currentRole === 'TEACHER' && window.appState.activeTab === 'auditlog') || (window.appState.currentRole && ['ranking', 'evolution'].includes(window.appState.activeTab))) renderApp();
       }, (err) => console.error(err));
 
       listen(collection(db, 'artifacts', appId, 'public', 'data', 'audit_logs'), (snap) => {
@@ -1522,58 +1522,37 @@ window.recoverLeadership = async function(taskId, id) {
 // ----- Bolsa en Directo (pestaña tipo "proyector") -----
 function subTimeMs(s) { const m = /^sub-(\d{10,})/.exec(s.id || ''); return m ? Number(m[1]) : 0; }
 
-function renderLiveBoardView() {
-  const st = window.appState, me = st.currentTeamCode;
-  const teams = Object.values(st.teams || {}).sort((a, b) => b.balance - a.balance);
-  const sessions = [...(st.marketSessions || [])].sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
-  const prevRank = {};
-  ((sessions[0] && sessions[0].teamSnapshots) || []).forEach(s => { prevRank[s.teamCode] = s.rank; });
-  const max = Math.max(1, ...teams.map(t => t.balance));
-  const ops = (st.submissions || []).filter(s => s.status !== 'PENDING' && !s.annulledByAuthorship)
-    .map(s => ({ s, t: subTimeMs(s) })).sort((a, b) => b.t - a.t).slice(0, 12);
-  const tickHtml = ops.map(({ s }) => `<span class="mx-6">🔔 <b>${s.teamName}</b> factura <b class="text-emerald-300">+${formatCurrency((Number(s.earned) || 0) + (Number(s.bonus) || 0))}</b> en ${s.taskId} <span class="text-slate-400">(nota ${Number(s.score).toFixed(1)}${s.bonus > 0 ? ' · ⚔️ prima de liderazgo' : ''})</span></span>`).join('');
-  const ev = (st.protocolEvents || [])[0];
-  const evTarget = ev && ev.target && ev.target !== 'ALL' ? (st.teams[ev.target]?.name || ev.target) : 'Todos los equipos';
-  const rates = window.TASKS_CATALOG.map(t => ({ t, d: getDemandInfo(t.id) })).filter(x => Math.abs(x.d.mult - 1) >= 0.01);
-  const hot = rates.filter(x => x.d.mult > 1).sort((a, b) => b.d.mult - a.d.mult).slice(0, 4);
-  const cold = rates.filter(x => x.d.mult < 1).sort((a, b) => a.d.mult - b.d.mult).slice(0, 4);
-  const rateRow = (x) => `<div class="flex items-center justify-between text-xs py-1"><span class="font-bold text-slate-700">${x.t.id} ${x.t.title || x.t.name || ''}</span>${demandBadge(x.t)}</div>`;
-  return `
-  <div class="rounded-2xl bg-slate-950 text-white overflow-hidden mb-5 shadow-lg">
-    <div class="px-5 py-3 flex items-center justify-between border-b border-slate-800">
-      <div class="font-extrabold flex items-center gap-2"><span class="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse"></span> BOLSA AMBIENTAL · EN DIRECTO</div>
+function renderTickerBar() {
+  const st = window.appState;
+  const ops = (st.submissions || []).filter(x => x.status !== 'PENDING' && !x.annulledByAuthorship)
+    .map(x => ({ x, t: subTimeMs(x) })).sort((a, b) => b.t - a.t).slice(0, 12);
+  const tick = ops.map(({ x }) => `<span class="mx-6">🔔 <b>${x.teamName}</b> factura <b class="text-emerald-300">+${formatCurrency((Number(x.earned) || 0) + (Number(x.bonus) || 0))}</b> en ${x.taskId} <span class="text-slate-400">(nota ${Number(x.score).toFixed(1)}${x.bonus > 0 ? ' · ⚔️ prima de liderazgo' : ''})</span></span>`).join('');
+  return `<div class="rounded-2xl bg-slate-950 text-white overflow-hidden mb-5 shadow-lg">
+    <div class="px-5 py-2.5 flex items-center justify-between border-b border-slate-800">
+      <div class="font-extrabold text-sm flex items-center gap-2"><span class="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse"></span> ÚLTIMOS MOVIMIENTOS · EN DIRECTO</div>
       <div class="text-xs font-bold ${st.marketClosed ? 'text-rose-300' : 'text-emerald-300'}">${st.marketClosed ? '🔒 Mercado cerrado' : '🟢 Mercado abierto'} · SES-${String(st.marketSessionNumber || 1).padStart(2, '0')}</div>
     </div>
-    <div class="py-2.5 overflow-hidden text-sm bg-slate-900">${ops.length ? `<div class="ticker-track">${tickHtml}${tickHtml}</div>` : '<div class="px-5 text-slate-400">Aún no hay operaciones. ¡La primera entrega abrirá el mercado!</div>'}</div>
-  </div>
-  <div class="grid lg:grid-cols-3 gap-5">
-    <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-      <h2 class="font-bold text-slate-900 mb-3">🏆 Clasificación en vivo</h2>
-      <div class="space-y-2">${teams.map((t, i) => {
-        const pr = prevRank[t.code], ch = pr ? pr - (i + 1) : 0;
-        const arrow = ch > 0 ? `<span class="text-emerald-600">▲${ch}</span>` : ch < 0 ? `<span class="text-rose-600">▼${-ch}</span>` : '<span class="text-slate-400">–</span>';
-        return `<div class="rounded-xl p-3 ${t.code === me ? 'bg-emerald-50 border border-emerald-300' : 'bg-slate-50 border border-slate-200'}">
-          <div class="flex items-center justify-between gap-3"><div class="font-bold text-slate-900 text-sm">${i === 0 ? '👑' : '#' + (i + 1)} ${t.name} <span class="text-xs ml-1">${arrow}</span></div>
-          <div class="font-mono-num font-extrabold ${t.balance >= START_CAPITAL ? 'text-emerald-600' : 'text-slate-800'}">${formatCurrency(t.balance)}</div></div>
-          <div class="h-1.5 rounded-full bg-slate-200 mt-2"><div class="h-1.5 rounded-full bg-emerald-500" style="width:${Math.max(3, Math.round(t.balance / max * 100))}%"></div></div></div>`;
-      }).join('') || '<p class="text-sm text-slate-500">Sin equipos todavía.</p>'}</div>
-      <p class="text-[11px] text-slate-400 mt-3">Las flechas comparan con el último cierre de mercado${sessions[0] ? ` (${sessions[0].sessionCode})` : ''}.</p>
-    </div>
-    <div class="space-y-5">
-      <div class="bg-amber-50 border border-amber-200 rounded-2xl p-5">
-        <h2 class="font-bold text-amber-900 mb-2">📰 Último aviso del Boletín</h2>
-        ${ev ? `<p class="text-sm text-amber-900"><strong>${ev.title}</strong>: ${ev.desc}</p><p class="text-xs font-bold mt-2 text-amber-800">${evTarget}: ${ev.amount >= 0 ? '+' : ''}${formatCurrency(ev.amount)}</p>` : '<p class="text-sm text-amber-800">Sin avisos por ahora.</p>'}
-      </div>
-      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-        <h2 class="font-bold text-slate-900 mb-2">💹 Tarifas del mercado</h2>
-        ${hot.length ? `<div class="text-[11px] font-bold text-emerald-700 mt-1">Pagan más (poca competencia)</div>${hot.map(rateRow).join('')}` : ''}
-        ${cold.length ? `<div class="text-[11px] font-bold text-slate-500 mt-2">Pagan menos (saturados con buenas notas)</div>${cold.map(rateRow).join('')}` : ''}
-        ${!hot.length && !cold.length ? '<p class="text-sm text-slate-500">Todas las tarifas están en su precio base.</p>' : ''}
-      </div>
-    </div>
+    <div class="py-2.5 overflow-hidden text-sm bg-slate-900">${ops.length ? `<div class="ticker-track">${tick}${tick}</div>` : '<div class="px-5 text-slate-400">Aún no hay operaciones. ¡La primera entrega abrirá el mercado!</div>'}</div>
   </div>`;
 }
-setInterval(() => { const s = window.appState; if (s.currentRole && s.activeTab === 'live') renderApp(); }, 20000);
+
+function renderMarketRatesPanel() {
+  const rows = window.TASKS_CATALOG.map(t => ({ t, d: getDemandInfo(t.id), rate: getEffectiveTaskRate(t) }))
+    .sort((a, b) => (b.d.mult - a.d.mult) || String(a.t.id).localeCompare(String(b.t.id), 'es', { numeric: true }));
+  const lvl = { AZUL: 'bg-sky-100 text-sky-800', ROJO: 'bg-rose-100 text-rose-800', AMARILLO: 'bg-amber-100 text-amber-800' };
+  return `<div class="mt-6 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+    <div class="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+      <h2 class="font-bold text-slate-900">💹 Tarifas del mercado por encargo</h2>
+      <span class="text-[11px] text-slate-500">De mayor a menor variación · 📈 poca competencia · 📉 saturado con buenas notas</span>
+    </div>
+    <div class="max-h-72 overflow-y-auto divide-y divide-slate-100">${rows.map(r => `
+      <div class="flex items-center justify-between gap-3 px-5 py-2 text-xs">
+        <div class="flex items-center gap-2 min-w-0"><span class="font-mono-num font-extrabold px-2 py-0.5 rounded-md ${lvl[r.t.level] || 'bg-slate-100 text-slate-700'}">${r.t.id}</span><span class="font-bold text-slate-700 truncate">${r.t.title || r.t.name || ''}</span></div>
+        <div class="flex items-center gap-3 shrink-0"><span class="font-mono-num text-slate-500">${formatCurrency(r.rate)}/pto</span>${Math.abs(r.d.mult - 1) < 0.01 ? '<span class="text-[10px] font-bold text-slate-400">precio base</span>' : demandBadge(r.t)}</div>
+      </div>`).join('')}</div>
+  </div>`;
+}
+setInterval(() => { const s = window.appState; if (s.currentRole && s.activeTab === 'ranking') renderApp(); }, 20000);
 
 // ----- Evolución del capital + Crónica de sesiones -----
 function renderCapitalChart(sessions, teams, me) {
@@ -1698,7 +1677,6 @@ window.switchTab = function(tabId) {
           { id: 'matrix', label: '📊 Matriz Estándares' },
           { id: 'reviews', label: `🧾 Revisiones${reviewCount > 0 ? ` (${reviewCount})` : ''}`, pulse: graveReviewCount > 0 },
           { id: 'ranking', label: '🏆 Bolsa y Ranking' },
-{ id: 'live', label: '📺 Bolsa en Directo' },
 { id: 'evolution', label: '📈 Evolución y Crónica' },
           { id: 'audits', label: '📑 PDFs Entregados' },
           { id: 'teams', label: '👥 Equipos, IA y Boletín' },
@@ -1719,7 +1697,6 @@ window.switchTab = function(tabId) {
         else if (window.appState.activeTab === 'audits') mainEl.innerHTML = renderTeacherAuditsView();
         else if (window.appState.activeTab === 'teams') mainEl.innerHTML = renderTeacherTeamsView();
         else if (window.appState.activeTab === 'auditlog') mainEl.innerHTML = renderTeacherAuditHistoryView();
-else if (window.appState.activeTab === 'live') mainEl.innerHTML = renderLiveBoardView();
 else if (window.appState.activeTab === 'evolution') mainEl.innerHTML = renderEvolutionView();
 
         attachDynamicForms();
@@ -1759,7 +1736,6 @@ else if (window.appState.activeTab === 'evolution') mainEl.innerHTML = renderEvo
         { id: 'catalog', label: '💼 Licitaciones y Retos (19)' },
         { id: 'mysubs', label: '📑 Mis Entregas y Correcciones' },
         { id: 'ranking', label: '🏆 Bolsa y Ranking' },
-{ id: 'live', label: '📺 Bolsa en Directo' },
 { id: 'evolution', label: '📈 Evolución y Crónica' },
         { id: 'podium', label: '🎖️ Podio Final' },
         { id: 'dividends', label: '🤝 Reparto Dividendos' },
@@ -1778,7 +1754,6 @@ else if (window.appState.activeTab === 'evolution') mainEl.innerHTML = renderEvo
       else if (window.appState.activeTab === 'podium') mainEl.innerHTML = renderCeremonialPodiumView();
       else if (window.appState.activeTab === 'dividends') mainEl.innerHTML = renderPeerEvaluationView();
       else if (window.appState.activeTab === 'identity') mainEl.innerHTML = renderIdentityBankView();
-else if (window.appState.activeTab === 'live') mainEl.innerHTML = renderLiveBoardView();
 else if (window.appState.activeTab === 'evolution') mainEl.innerHTML = renderEvolutionView();
 const dethroneHtml = renderDethroneAlerts(team);
 if (dethroneHtml) mainEl.innerHTML = dethroneHtml + mainEl.innerHTML;
@@ -2001,7 +1976,7 @@ ${demandBadge(task)}
         <div class="mb-6 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h1 class="text-xl font-bold text-slate-900">Mercado de Licitaciones Ambientales (4º ESO)</h1>
-            <p class="text-sm text-slate-500">Selecciona un encargo según su nivel de dificultad o reta al equipo líder y gana una <strong>prima del 75 % de la inversión</strong>. Las tarifas suben o bajan según la demanda y la calidad media del mercado (📈/📉).</p>
+            <p class="text-sm text-slate-500">Selecciona un encargo según su nivel de dificultad o reta al equipo líder y gana una <strong>prima del ${Math.round(LEADER_BONUS_PCT * 100)} % de la inversión</strong>. Las tarifas suben o bajan según la demanda y la calidad media del mercado (📈/📉).</p>
           </div>
           <div class="flex flex-wrap gap-2 text-xs font-bold">
             <a href="#cat-AZUL" class="px-3 py-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 text-sky-800 transition">🔵 Azul (4)</a>
@@ -3083,6 +3058,10 @@ Devuelve EXCLUSIVAMENTE un JSON válido:
 
     // VISTA 3: BOLSA Y RANKING (CON MEDIA GLOBAL DE TRABAJOS EN PERFIL DE PROFESOR)
     function renderRankingView() {
+  return renderTickerBar() + renderRankingViewCore() + renderMarketRatesPanel();
+}
+
+function renderRankingViewCore() {
       const isTeacher = window.appState.currentRole === 'TEACHER';
       const teams = Object.values(window.appState.teams);
       const leaders = getTaskLeaderboard();
